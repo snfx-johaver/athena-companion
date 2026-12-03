@@ -1,0 +1,120 @@
+{
+  "title": "ATHENA Companion",
+  "config": {
+    "step": {
+      "user": {
+        "title": "ATHENA Companion",
+        "description": "Connect your Home Assistant dashboards to ATHENA. Nothing is shared yet.\n\nAfter adding the integration, open Configure, choose what to share (start with Lights and scenes), then select Connect ATHENA. Each category is optional and saves separately. Other Home Assistant connections are unchanged."
+      }
+    },
+    "abort": {"already_configured": "ATHENA Companion is already configured."}
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "ATHENA Companion",
+        "description": "Choose what ATHENA can see. Start with Lights and scenes or any category you need; leave the rest empty. Save each category, then return here to connect ATHENA. Only lighting can be controlled, and only if you enable it.",
+        "menu_options": {
+          "home": "Home overview sources",
+          "lights": "Lights and scenes",
+          "energy": "Energy and power",
+          "vehicles": "Vehicles",
+          "security": "Read-only security",
+          "environment": "Environment",
+          "pair": "Connect or reconnect ATHENA",
+          "revoke": "Disconnect ATHENA"
+        }
+      },
+      "home": {
+        "title": "Home overview",
+        "description": "Select only the sources ATHENA should display. No controls are exposed here.",
+        "data": {"entities": "Entities to show"},
+        "data_description": {"entities": "Optional: choose readings or status indicators for the home overview. This does not enable controls."}
+      },
+      "environment": {
+        "title": "Environment",
+        "description": "Optional: choose weather, thermostat and environmental readings. These are shared for display only; ATHENA cannot change thermostat settings.",
+        "data": {"entities": "Weather, climate and environmental sources"}
+      },
+      "lights": {
+        "title": "Lights and scenes",
+        "description": "Choose rooms or light groups. Their lights are included automatically, and matching scenes can be linked for you. No manual scene mapping is needed. Controls stay off unless you enable them.",
+        "data": {"areas": "Rooms / areas", "entities": "Light groups or extra lights", "auto_scenes": "Automatically include matching scenes", "allow_controls": "Allow ATHENA to control these lights and scenes", "configure_scenes": "Customize scenes (optional)"},
+        "data_description": {
+          "areas": "Includes every light assigned to these areas, including lights added later.",
+          "entities": "Choose room light groups, or individual lights not already included above. Nested group members are included.",
+          "auto_scenes": "Includes only scenes whose verified targets are entirely within your selected lights. Names alone are never used. Saving enables this for existing selections too; your manually chosen scenes are kept.",
+          "allow_controls": "Allows only bounded lighting actions. Scene activation is blocked if any target is outside your shared lights or cannot be verified.",
+          "configure_scenes": "On the next screen, exclude automatic matches or keep additional scenes. Existing custom selections are preserved if you leave this off."
+        }
+      },
+      "light_scenes": {
+        "title": "Customize scenes",
+        "description": "Usually no changes are needed. Automatic matches follow your room and group selections. Scenes with unknown targets are never added automatically; you can display them manually, but they cannot be activated.",
+        "data": {"scenes": "Additional scenes", "excluded_scenes": "Scenes to hide"},
+        "data_description": {
+          "scenes": "Optional: manually include scenes in addition to automatic matches. Your previous scene selections appear here.",
+          "excluded_scenes": "Always hides these scenes, even if they match automatically or are selected above."
+        }
+      },
+      "energy": {
+        "title": "Energy and power",
+        "description": "Choose the power readings you already have. Use live power (W, kW or MW), not daily energy totals (kWh). Every reading is optional. Leave missing equipment unknown unless you know it is not installed. Use only a stationary household battery, not a portable device battery.",
+        "data": {
+          "home": "Measured home power", "grid": "Signed grid power", "solar": "Solar generation power",
+          "battery": "Signed household battery power", "battery_soc": "Household battery charge (%)",
+          "ev": "Measured EV charging power",
+          "gridPositive": "Positive grid power means", "batteryPositive": "Positive battery power means",
+          "solar_absent": "Solar is not installed",
+          "battery_absent": "Household battery is not installed", "ev_absent": "EV charging is not installed",
+          "configure_advanced": "Advanced measurements and settings"
+        },
+        "data_description": {
+          "gridPositive": "For signed grid readings: does a positive value mean buying power or sending it back?",
+          "batteryPositive": "For signed battery readings: does a positive value mean charging or using stored power?",
+          "configure_advanced": "Optional: attribute-based readings, unit overrides, dedicated EV flows, calculated home power and freshness. Existing advanced settings are kept."
+        }
+      },
+      "energy_advanced": {
+        "title": "Advanced energy settings",
+        "description": "Leave attribute paths and unit overrides empty to use each entity's state and unit. Paths are relative to attributes (for example power.value). Dedicated EV flows do not change home load. Calculated home power requires no measured home source and explicit confirmation that the boundary excludes battery charging.",
+        "data": {
+          "solarToEv": "Measured solar to EV power", "batteryToEv": "Measured battery to EV power",
+          "deriveHome": "Allow calculated home power", "homeBoundary": "Home measurement boundary",
+          "maxAgeMinutes": "Maximum measurement age (minutes)",
+          "home_field": "Home: attributes path (optional)", "home_unit": "Home: unit override (optional)",
+          "grid_field": "Grid: attributes path (optional)", "grid_unit": "Grid: unit override (optional)",
+          "solar_field": "Solar: attributes path (optional)", "solar_unit": "Solar: unit override (optional)",
+          "battery_field": "Battery: attributes path (optional)", "battery_unit": "Battery: unit override (optional)",
+          "battery_soc_field": "Battery charge: attributes path (optional)", "battery_soc_unit": "Battery charge: unit override (optional)",
+          "ev_field": "EV: attributes path (optional)", "ev_unit": "EV: unit override (optional)",
+          "solarToEv_field": "Solar to EV: attributes path (optional)", "solarToEv_unit": "Solar to EV: unit override (optional)",
+          "batteryToEv_field": "Battery to EV: attributes path (optional)", "batteryToEv_unit": "Battery to EV: unit override (optional)"
+        }
+      },
+      "security": {
+        "title": "Read-only security",
+        "description": "Only selected sources and their group members are exposed. A disarmed alarm never implies a secure property. Coverage describes selected sources only. No unlock or arm/disarm actions are supported.",
+        "data": {"alarm": "Alarm", "lock": "Locks", "opening": "Doors and windows", "motion": "Motion", "camera_privacy": "Camera privacy indicators", "smoke": "Smoke detectors", "water": "Water leak detectors"}
+      },
+      "vehicles": {"title": "Vehicles", "description": "Add a vehicle or choose one to edit. Each vehicle has its own readings; everything is read-only.", "data": {"vehicle": "Vehicle to configure"}},
+      "vehicle": {
+        "title": "Vehicle sources",
+        "description": "Select sources for this vehicle. Map location is separately explicit and shares coordinates with authenticated ATHENA. All vehicle data is read-only. Leave unsupported readings unconfigured.",
+        "data": {"label": "Vehicle name", "battery": "State of charge", "range": "Range", "charging": "Charging status", "charging_time": "Remaining charge time", "mileage": "Mileage", "movement": "Movement", "lock_state": "Lock status", "opening": "Openings", "climate": "Climate status", "location": "Map tracker (shares location)", "indicator": "Other indicators", "remove": "Remove this vehicle"}
+      },
+      "pair": {
+        "title": "Pair ATHENA",
+        "description": "Single-use pairing code (expires in 10 minutes):\n\n`{code}`\n\nEnter this only into the authenticated ATHENA administration screen. Successful pairing replaces the previous Companion connection. This does not change HA MCP. Do not paste the code into chat or source control."
+      },
+      "revoke": {"title": "Disconnect ATHENA", "description": "Submit to stop ATHENA Companion access immediately. Your selected rooms and sources are kept so you can reconnect later. Other integrations and HA MCP are unaffected."}
+    },
+    "error": {"invalid_energy": "Use power sources in W/kW/MW and battery charge in %. A source cannot also be declared absent. Calculated home load requires the explicit boundary and no measured home source."},
+    "abort": {"not_loaded": "Load the integration before pairing."}
+  },
+  "selector": {
+    "gridPositive": {"options": {"import": "Buying power from the grid (import)", "export": "Sending power to the grid (export)"}},
+    "batteryPositive": {"options": {"charge": "Charging the battery", "discharge": "Using stored battery power"}},
+    "homeBoundary": {"options": {"unknown": "Not confirmed - do not calculate home power", "excludes_battery_charging": "Confirmed: home load excludes battery charging"}}
+  }
+}
