@@ -244,6 +244,16 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
             groups["energy"].append(cap_id)
     for vehicle in options.get("vehicles", []):
         vehicle_id = identifier(f"vehicle:{vehicle['id']}")
+        if vehicle.get("picture"):
+            cap_id = identifier(f"vehicle:{vehicle['id']}:image")
+            capabilities[cap_id] = {
+                "id": cap_id, "kind": "vehicle.image", "label": f"{vehicle['label']} picture",
+                "available": True, "observedAt": None, "state": None, "unit": None,
+                "attributes": {"role": "image", "stale": False, "vehicleId": vehicle_id,
+                               "vehicleLabel": vehicle["label"]}, "controls": [],
+            }
+            groups["vehicles"].append(cap_id)
+            dispatch[cap_id] = {"entity_id": None, "picture": vehicle["picture"], "controls": [], "available": True}
         for role, entity_ids in vehicle.get("sources", {}).items():
             for entity_id in entity_ids:
                 expose("vehicles", role, entity_id, key=f"vehicle:{vehicle['id']}:{role}:{entity_id}",

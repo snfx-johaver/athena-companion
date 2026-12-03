@@ -14,12 +14,14 @@ import json
 import logging
 from pathlib import Path
 import secrets
+from tempfile import TemporaryDirectory
 from time import monotonic
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import voluptuous as vol
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENT = Path("custom_components/athena_companion")
@@ -29,6 +31,9 @@ spec.loader.exec_module(policy)
 spec = importlib.util.spec_from_file_location("companion_constants", ROOT / COMPONENT / "const.py")
 constants = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(constants)
+spec = importlib.util.spec_from_file_location("companion_vehicle_image", ROOT / COMPONENT / "vehicle_image.py")
+vehicle_image = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vehicle_image)
 
 
 def load_definitions(path, names, namespace):
@@ -65,6 +70,8 @@ def make_hass(options, values):
     hass = SimpleNamespace(states=States(values), services=SimpleNamespace(async_call=AsyncMock()),
                            data={}, areas={}, entities={}, devices={})
     hass.config_entries = SimpleNamespace(async_update_entry=lambda target, **kwargs: setattr(target, "options", kwargs["options"]))
+    hass.config = SimpleNamespace(path=lambda name: str(ROOT / name))
+    hass.async_add_executor_job = AsyncMock(side_effect=lambda function, *args: function(*args))
     return hass, entry
 
 
@@ -301,6 +308,8 @@ def options_flow(options=None, values=None):
         "SECURITY_ROLES": constants.SECURITY_ROLES, "VEHICLE_ROLES": constants.VEHICLE_ROLES,
         "DOMAIN": constants.DOMAIN, "CapabilityError": policy.CapabilityError,
         "validate_energy": policy.validate_energy,
+        "Path": Path, "VehicleImageError": vehicle_image.VehicleImageError,
+        "picture_parts": vehicle_image.picture_parts, "read_vehicle_image": vehicle_image.read_vehicle_image,
     })
     flow = ns["CompanionOptionsFlow"]()
     flow.hass, flow.config_entry = make_hass(options or {}, values or {})
@@ -403,6 +412,114 @@ class OptionsTests(unittest.IsolatedAsyncioTestCase):
                     labels = strings["selector"][value.config["translation_key"]]["options"]
                     self.assertEqual(set(value.config["options"]), set(labels))
 
+    async def test_vehicle_picture_edit_preserves_sources_and_rejects_bad_file(self):
+        with TemporaryDirectory() as temp:
+            www = Path(temp)
+            image = www / "car.png"
+            Image.new("RGB", (2, 2)).save(image)
+            flow = options_flow({"vehicles": [{
+                "id": "car", "label": "Car", "sources": {"battery": ["sensor.battery"], "range": ["sensor.range"]},
+            }]})
+            flow._vehicle_id = "car"
+            flow.hass.config.path = lambda name: str(www)
+            result = await flow.async_step_vehicle({"label": "Car", "picture": "/local/car.png"})
+            vehicle = result["data"]["vehicles"][0]
+            self.assertEqual(vehicle["sources"], flow.config_entry.options["vehicles"][0]["sources"])
+            self.assertEqual(vehicle["picture"], "/local/car.png")
+            invalid = await flow.async_step_vehicle({"label": "Car", "picture": "/local/missing.png"})
+            self.assertEqual(invalid["errors"], {"picture": "invalid_vehicle_image"})
+            self.assertEqual(invalid["data_schema"]({})["range"], ["sensor.range"])
+            self.assertEqual(flow.config_entry.options["vehicles"][0]["sources"]["battery"], ["sensor.battery"])
+            flow.config_entry.options = result["data"]
+            removed = await flow.async_step_vehicle({"label": "Car", "picture": ""})
+            self.assertEqual(removed["data"]["vehicles"][0]["picture"], "")
+            self.assertEqual(removed["data"]["vehicles"][0]["sources"], vehicle["sources"])
+
+
+class VehicleImageTests(unittest.TestCase):
+    def test_allowed_media_are_verified_by_content(self):
+        with TemporaryDirectory() as temp:
+            www = Path(temp)
+            for format, media in (("PNG", "image/png"), ("JPEG", "image/jpeg"),
+                                  ("WEBP", "image/webp"), ("GIF", "image/gif")):
+                path = www / "car.png"
+                Image.new("RGB", (3, 2)).save(path, format=format)
+                data, actual_media = vehicle_image.read_vehicle_image(www, "/local/car.png")
+                self.assertEqual(actual_media, media)
+                self.assertEqual(data, path.read_bytes())
+
+    def test_invalid_paths_content_size_missing_and_links_are_rejected(self):
+        with TemporaryDirectory() as temp:
+            www = Path(temp) / "www"
+            www.mkdir()
+            image = www / "car.png"
+            Image.new("RGB", (2, 2)).save(image)
+            for path in ("https://example.com/car.png", "/local/../car.png", "/local//car.png",
+                         "/local/%2e%2e/car.png", "/local/car.png?token=secret", "/local/car.png#fragment",
+                         "/local/..\\car.png", "/local/car.svg", "/local/a:/car.png", "/local/./car.png"):
+                with self.subTest(path=path), self.assertRaises(vehicle_image.VehicleImageError):
+                    vehicle_image.read_vehicle_image(www, path)
+            with self.assertRaises(vehicle_image.VehicleImageError) as error:
+                vehicle_image.read_vehicle_image(www, "/local/missing.png")
+            self.assertEqual(error.exception.status, 404)
+            image.write_bytes(b"<svg>not a raster</svg>")
+            with self.assertRaises(vehicle_image.VehicleImageError) as error:
+                vehicle_image.read_vehicle_image(www, "/local/car.png")
+            self.assertEqual(error.exception.status, 415)
+            image.write_bytes(b"x" * (vehicle_image.MAX_IMAGE_BYTES + 1))
+            with self.assertRaises(vehicle_image.VehicleImageError) as error:
+                vehicle_image.read_vehicle_image(www, "/local/car.png")
+            self.assertEqual(error.exception.status, 413)
+            outside = Path(temp) / "outside.png"
+            Image.new("RGB", (2, 2)).save(outside)
+            linked = www / "linked.png"
+            try:
+                linked.symlink_to(outside)
+            except OSError:
+                with patch.object(vehicle_image.Path, "lstat", return_value=SimpleNamespace(
+                        st_mode=0o120777, st_file_attributes=0)):
+                    with self.assertRaises(vehicle_image.VehicleImageError):
+                        vehicle_image.read_vehicle_image(www, "/local/car.png")
+            else:
+                with self.assertRaises(vehicle_image.VehicleImageError) as error:
+                    vehicle_image.read_vehicle_image(www, "/local/linked.png")
+                self.assertEqual(error.exception.status, 400)
+
+    def test_exact_size_limit_is_allowed_and_truncated_raster_is_not(self):
+        with TemporaryDirectory() as temp:
+            www = Path(temp)
+            path = www / "car.png"
+            Image.new("RGB", (2, 2)).save(path)
+            original = path.read_bytes()
+            path.write_bytes(original + b"\0" * (vehicle_image.MAX_IMAGE_BYTES - len(original)))
+            data, media = vehicle_image.read_vehicle_image(www, "/local/car.png")
+            self.assertEqual(len(data), vehicle_image.MAX_IMAGE_BYTES)
+            self.assertEqual(media, "image/png")
+            path.write_bytes(original[:40])
+            with self.assertRaises(vehicle_image.VehicleImageError) as error:
+                vehicle_image.read_vehicle_image(www, "/local/car.png")
+            self.assertEqual(error.exception.status, 415)
+
+    def test_image_projection_is_opaque_and_revision_tracks_reconfiguration(self):
+        hass, entry = make_hass({"vehicles": [{
+            "id": "car", "label": "Car", "picture": "/local/private-car.png",
+            "sources": {"range": ["sensor.range"]},
+        }]}, {"sensor.range": state("sensor.range", "200", unit_of_measurement="km")})
+        snapshot, dispatch = snapshot_namespace()["build_snapshot"](hass, entry)
+        image = next(cap for cap in snapshot["capabilities"] if cap["kind"] == "vehicle.image")
+        reading = next(cap for cap in snapshot["capabilities"] if cap["kind"] == "vehicle.range")
+        self.assertEqual(image["attributes"]["vehicleId"], reading["attributes"]["vehicleId"])
+        self.assertIn(image["id"], snapshot["groups"]["vehicles"])
+        self.assertEqual(image["controls"], [])
+        self.assertNotIn("/local/", json.dumps(snapshot))
+        self.assertEqual(dispatch[image["id"]]["picture"], "/local/private-car.png")
+        entry.options["vehicles"][0]["picture"] = "/local/replacement.png"
+        changed, _ = snapshot_namespace()["build_snapshot"](hass, entry)
+        self.assertNotEqual(snapshot["revision"], changed["revision"])
+        entry.options["vehicles"][0]["picture"] = ""
+        without, _ = snapshot_namespace()["build_snapshot"](hass, entry)
+        self.assertTrue(all(cap["kind"] != "vehicle.image" for cap in without["capabilities"]))
+
 
 class Content:
     def __init__(self, value):
@@ -415,7 +532,7 @@ class Content:
 
 def request(body=None, token=None):
     return SimpleNamespace(content_type="application/json",
-        content=Content(json.dumps(body).encode()), headers={"Authorization": f"Bearer {token}"} if token else {})
+        content=Content(json.dumps(body).encode()), headers={"Authorization": f"Bearer {token}"} if token else {}, query={})
 
 
 class ProtocolTests(unittest.IsolatedAsyncioTestCase):
@@ -429,10 +546,13 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
             "validate_action": policy.validate_action, "build_snapshot": snapshot_namespace()["build_snapshot"],
             "BASE_URL": constants.BASE_URL, "DOMAIN": constants.DOMAIN, "VERSION": constants.VERSION,
             "HomeAssistantError": RuntimeError, "_LOGGER": logging.getLogger("companion.test"),
-            "web": SimpleNamespace(json_response=lambda payload, **kwargs: {"payload": payload, **kwargs}),
+            "Path": Path, "VehicleImageError": vehicle_image.VehicleImageError,
+            "read_vehicle_image": vehicle_image.read_vehicle_image,
+            "web": SimpleNamespace(json_response=lambda payload, **kwargs: {"payload": payload, **kwargs},
+                                   Response=lambda **kwargs: {"status": 200, **kwargs}),
         }
         self.ns = load_definitions(COMPONENT / "__init__.py", [
-            "CompanionRuntime", "_limited", "_response", "_error", "_body", "CompanionView",
+            "CompanionRuntime", "_limited", "_response", "_error", "_body", "CompanionView", "VehicleImageView",
         ], namespace)
         self.runtime = self.ns["CompanionRuntime"](self.entry)
         self.hass.data[constants.DOMAIN] = {"test": self.runtime}
@@ -499,6 +619,62 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         body["expectedRevision"] = refreshed["revision"]
         self.assertEqual((await self.action_view.post(request(body, token)))["status"], 403)
         self.hass.services.async_call.assert_not_called()
+
+    async def test_vehicle_image_read_authorization_revision_and_media(self):
+        with TemporaryDirectory() as temp:
+            www = Path(temp)
+            path = www / "car.png"
+            Image.new("RGB", (2, 2)).save(path)
+            self.hass.config.path = lambda name: str(www)
+            self.entry.options["vehicles"] = [{
+                "id": "car", "label": "Car", "picture": "/local/car.png", "sources": {},
+            }]
+            token, _ = await self.pair()
+            snapshot = (await self.snapshot_view.get(request(token=token)))["payload"]
+            cap = next(cap for cap in snapshot["capabilities"] if cap["kind"] == "vehicle.image")
+            view = self.ns["VehicleImageView"](self.hass)
+            req = request(token=token)
+            req.query = {"revision": snapshot["revision"]}
+            self.assertEqual((await view.get(request(), cap["id"]))["status"], 401)
+            self.assertEqual((await view.get(request(token=token), cap["id"]))["status"], 409)
+            self.assertEqual((await view.get(req, "unknown"))["status"], 403)
+            light = next(cap for cap in snapshot["capabilities"] if cap["kind"] == "light.member")
+            self.assertEqual((await view.get(req, light["id"]))["status"], 403)
+            response = await view.get(req, cap["id"])
+            self.assertEqual(response["status"], 200)
+            self.assertEqual(response["body"], path.read_bytes())
+            self.assertEqual(response["content_type"], "image/png")
+            self.assertEqual(response["headers"]["Cache-Control"], "private, no-store")
+            path.unlink()
+            self.assertEqual((await view.get(req, cap["id"]))["status"], 404)
+            self.entry.options["vehicles"][0]["picture"] = "/local/replacement.png"
+            self.assertEqual((await view.get(req, cap["id"]))["status"], 409)
+
+    async def test_vehicle_image_rechecks_revocation_and_exposure_after_io(self):
+        self.entry.options["vehicles"] = [{
+            "id": "car", "label": "Car", "picture": "/local/car.png", "sources": {},
+        }]
+        token, _ = await self.pair()
+        snapshot = (await self.snapshot_view.get(request(token=token)))["payload"]
+        cap = next(cap for cap in snapshot["capabilities"] if cap["kind"] == "vehicle.image")
+        view = self.ns["VehicleImageView"](self.hass)
+        req = request(token=token)
+        req.query = {"revision": snapshot["revision"]}
+        def reconfigure(*args):
+            self.entry.options["vehicles"][0]["picture"] = "/local/new.png"
+            return b"not-sent", "image/png"
+        self.hass.async_add_executor_job.side_effect = reconfigure
+        response = await view.get(req, cap["id"])
+        self.assertEqual(response["status"], 409)
+        self.assertNotIn("body", response)
+        self.entry.options["vehicles"][0]["picture"] = "/local/car.png"
+        def revoke(*args):
+            self.entry.options.pop("pairing")
+            return b"not-sent", "image/png"
+        self.hass.async_add_executor_job.side_effect = revoke
+        response = await view.get(req, cap["id"])
+        self.assertEqual(response["status"], 401)
+        self.assertNotIn("body", response)
 
 
 if __name__ == "__main__":

@@ -101,7 +101,8 @@
       "vehicle": {
         "title": "Vehicle sources",
         "description": "Select sources for this vehicle. Map location is separately explicit and shares coordinates with authenticated ATHENA. All vehicle data is read-only. Leave unsupported readings unconfigured.",
-        "data": {"label": "Vehicle name", "battery": "State of charge", "range": "Range", "charging": "Charging status", "charging_time": "Remaining charge time", "mileage": "Mileage", "movement": "Movement", "lock_state": "Lock status", "opening": "Openings", "climate": "Climate status", "location": "Map tracker (shares location)", "indicator": "Other indicators", "remove": "Remove this vehicle"}
+        "data": {"label": "Vehicle name", "picture": "Vehicle picture (optional)", "battery": "State of charge", "range": "Range", "charging": "Charging status", "charging_time": "Remaining charge time", "mileage": "Mileage", "movement": "Movement", "lock_state": "Lock status", "opening": "Openings", "climate": "Climate status", "location": "Map tracker (shares location)", "indicator": "Other indicators", "remove": "Remove this vehicle"},
+        "data_description": {"picture": "Path to a PNG, JPEG, WebP or GIF already in Home Assistant's www directory, for example /local/vehicles/car.png. Maximum 5 MiB. No external URLs, linked files, query strings or tokens. Leave empty to remove. Files in www may also be publicly accessible through Home Assistant /local; do not use sensitive images."}
       },
       "pair": {
         "title": "Pair ATHENA",
@@ -109,7 +110,7 @@
       },
       "revoke": {"title": "Disconnect ATHENA", "description": "Submit to stop ATHENA Companion access immediately. Your selected rooms and sources are kept so you can reconnect later. Other integrations and HA MCP are unaffected."}
     },
-    "error": {"invalid_energy": "Use power sources in W/kW/MW and battery charge in %. A source cannot also be declared absent. Calculated home load requires the explicit boundary and no measured home source."},
+    "error": {"invalid_energy": "Use power sources in W/kW/MW and battery charge in %. A source cannot also be declared absent. Calculated home load requires the explicit boundary and no measured home source.", "invalid_vehicle_image": "Choose an existing /local/ PNG, JPEG, WebP or GIF inside www, at most 5 MiB and 25 million pixels. External URLs, traversal, links and query strings are not allowed."},
     "abort": {"not_loaded": "Load the integration before pairing."}
   },
   "selector": {

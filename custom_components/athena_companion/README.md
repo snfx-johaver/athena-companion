@@ -90,6 +90,44 @@ Security coverage counts selected sources and recursively selected group members
 not every possible entry point. Missing members make coverage incomplete.
 Alarm disarmed never means the property is secure.
 
+## Vehicle pictures
+
+Configure an optional **Vehicle picture** for each vehicle in Configure -> Vehicles.
+Use a `/local/...` path to an existing PNG, JPEG, WebP or GIF under Home Assistant's
+`www` directory, for example `/local/vehicles/car.png`. The form verifies the file
+before saving. Leave the field empty to remove it; readings and other vehicle
+settings are preserved. No provider `entity_picture` URLs are forwarded.
+
+Only regular, nonlinked files inside the resolved `www` directory are accepted.
+External URLs, traversal, encoded paths, query strings, fragments and tokens are
+rejected. Files are limited to 5 MiB and 25 million pixels and verified as raster
+images rather than trusted by extension. **Files in `www` may also be publicly
+accessible through Home Assistant's `/local` route**; do not put sensitive images
+there. The Companion image endpoint itself always requires its paired credential.
+
+A configured picture adds one `vehicle.image` capability with opaque `id`,
+`attributes.vehicleId`, `attributes.vehicleLabel`, `attributes.role: "image"`,
+`state: null`, `unit: null` and `controls: []`, listed in `groups.vehicles`.
+`available: true` means a picture is configured, not that disk contents are
+continuously checked. No raw image path or URL appears in the snapshot.
+The stable image capability ID is scoped to the vehicle; changing/removing its
+picture changes the snapshot revision. Vehicles remain entirely read-only.
+
+Fetch bytes with
+`GET /api/athena_companion/v1/vehicle-images/{capability_id}?revision={snapshot_revision}`
+and the same `Authorization: Bearer ...` credential as snapshots. Responses have
+verified `image/png`, `image/jpeg`, `image/webp` or `image/gif` MIME types,
+`Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`.
+Authorization, current vehicle-image exposure and revision are checked again
+after the file read; reconnecting or editing exposure during I/O cannot release
+bytes from the old configuration.
+
+Errors use the usual JSON envelope: 401 unauthorized, 409 missing/stale revision
+(or a file changed during reading), 403 unknown/non-image capability, 404 missing
+file, 400 unsafe path, 413 too large, 415 invalid/unsupported raster, or 503
+unreadable file/integration not configured. Clients should refresh snapshots on
+409 and must not treat a failed image request as vehicle telemetry failure.
+
 ## Update and rollback
 
 Back up the installed component directory before replacing it with a new version.
@@ -101,7 +139,7 @@ Restore the previous component directory and restart to roll back the code.
 
 ## Development
 
-Install the test dependency with `python -m pip install voluptuous`, then run
+Install the test dependencies with `python -m pip install -r requirements-test.txt`, then run
 `python -m unittest discover -s scripts -p test_athena_companion.py`.
 These focused tests execute the real projection, policy, protocol and options
 definitions with Home Assistant boundary doubles; they do not install HA or

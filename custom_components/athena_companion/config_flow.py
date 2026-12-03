@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import secrets
 
 import voluptuous as vol
@@ -12,6 +13,7 @@ from homeassistant.helpers import selector
 
 from .const import DOMAIN, ENERGY_ROLES, HOME_DOMAINS, SECURITY_ROLES, VEHICLE_ROLES
 from .policy import CapabilityError, validate_energy
+from .vehicle_image import VehicleImageError, read_vehicle_image
 
 
 def _entities(domains: list[str], multiple: bool = True):
@@ -180,21 +182,38 @@ class CompanionOptionsFlow(config_entries.OptionsFlow):
     async def async_step_vehicle(self, user_input=None):
         vehicles = list(self.config_entry.options.get("vehicles", []))
         current = next((vehicle for vehicle in vehicles if vehicle["id"] == self._vehicle_id), {})
+        errors = {}
         if user_input is not None:
-            vehicles = [vehicle for vehicle in vehicles if vehicle["id"] != self._vehicle_id]
-            if not user_input.pop("remove", False):
-                vehicles.append({
-                    "id": current.get("id", secrets.token_hex(8)), "label": user_input.pop("label"),
-                    "sources": user_input,
-                })
-            return self._save("vehicles", vehicles)
+            user_input = dict(user_input)
+            picture = user_input.get("picture", current.get("picture", ""))
+            if picture and not user_input.get("remove", False):
+                try:
+                    await self.hass.async_add_executor_job(
+                        read_vehicle_image, Path(self.hass.config.path("www")), picture)
+                except VehicleImageError:
+                    errors["picture"] = "invalid_vehicle_image"
+            if errors:
+                current = {**current, "label": user_input.get("label", ""), "picture": picture,
+                           "sources": {**current.get("sources", {}), **{
+                               key: value for key, value in user_input.items() if key in VEHICLE_ROLES}}}
+            else:
+                vehicles = [vehicle for vehicle in vehicles if vehicle["id"] != self._vehicle_id]
+                if not user_input.pop("remove", False):
+                    picture = user_input.pop("picture", current.get("picture", ""))
+                    vehicles.append({
+                        **current, "id": current.get("id", secrets.token_hex(8)),
+                        "label": user_input.pop("label"), "picture": picture,
+                        "sources": {**current.get("sources", {}), **user_input},
+                    })
+                return self._save("vehicles", vehicles)
         schema = {vol.Required("label", default=current.get("label", "")): str}
+        schema[vol.Optional("picture", default=current.get("picture", ""))] = str
         schema.update({
             vol.Optional(role, default=current.get("sources", {}).get(role, [])): _entities(domains)
             for role, domains in VEHICLE_ROLES.items()
         })
         schema[vol.Required("remove", default=False)] = bool
-        return self.async_show_form(step_id="vehicle", data_schema=vol.Schema(schema))
+        return self.async_show_form(step_id="vehicle", data_schema=vol.Schema(schema), errors=errors)
 
     async def async_step_pair(self, user_input=None):
         runtime = self.hass.data.get(DOMAIN, {}).get(self.config_entry.entry_id)

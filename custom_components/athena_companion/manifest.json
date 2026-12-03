@@ -1,12 +1,12 @@
 {
   "domain": "athena_companion",
   "name": "ATHENA Companion",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "config_flow": true,
   "documentation": "https://github.com/snfx-johaver/athena-companion",
   "codeowners": ["@snfx-johaver"],
   "dependencies": ["http"],
   "integration_type": "service",
   "iot_class": "local_push",
-  "requirements": []
+  "requirements": ["Pillow>=11.0.0,<14"]
 }

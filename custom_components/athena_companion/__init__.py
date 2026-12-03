@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import logging
+from pathlib import Path
 import secrets
 from time import monotonic
 
@@ -22,6 +23,7 @@ from homeassistant.helpers import config_validation as cv
 from .const import BASE_URL, DOMAIN, VERSION
 from .policy import CapabilityError, validate_action
 from .snapshot import build_snapshot
+from .vehicle_image import VehicleImageError, read_vehicle_image
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 _LOGGER = logging.getLogger(__name__)
@@ -188,10 +190,46 @@ class CompanionView(HomeAssistantView):
         return _response({"version": 1, "success": True})
 
 
+class VehicleImageView(CompanionView):
+    def __init__(self, hass: HomeAssistant) -> None:
+        super().__init__(hass, "vehicle-images")
+        self.url = f"{BASE_URL}/vehicle-images/{{capability_id}}"
+
+    async def get(self, request: web.Request, capability_id: str) -> web.Response:
+        runtime = self.runtime()
+        if runtime is None:
+            return _error("not_configured", "Companion is not configured", 503)
+        if not self.authorized(request, runtime):
+            return _error("unauthorized", "Invalid Companion credential", 401)
+        expected = request.query.get("revision")
+        snapshot, dispatch = build_snapshot(self.hass, runtime.entry)
+        if expected != snapshot["revision"]:
+            return _error("revision_conflict", "Refresh capabilities before reading images", 409)
+        target = dispatch.get(capability_id)
+        if target is None or "picture" not in target or capability_id not in snapshot["groups"]["vehicles"]:
+            return _error("not_exposed", "Vehicle image is not exposed", 403)
+        try:
+            data, media = await self.hass.async_add_executor_job(
+                read_vehicle_image, Path(self.hass.config.path("www")), target["picture"])
+        except VehicleImageError as err:
+            return _error(err.code, str(err), err.status)
+        if self.runtime() is not runtime or not self.authorized(request, runtime):
+            return _error("unauthorized", "Companion connection changed", 401)
+        current, current_dispatch = build_snapshot(self.hass, runtime.entry)
+        if current["revision"] != expected:
+            return _error("revision_conflict", "Refresh capabilities before reading images", 409)
+        if current_dispatch.get(capability_id) != target:
+            return _error("not_exposed", "Vehicle image is no longer exposed", 403)
+        return web.Response(body=data, content_type=media, headers={
+            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        })
+
+
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     hass.data.setdefault(DOMAIN, {})
     for resource in ("pair", "snapshot", "actions"):
         hass.http.register_view(CompanionView(hass, resource))
+    hass.http.register_view(VehicleImageView(hass))
     return True
 
 

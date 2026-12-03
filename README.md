@@ -28,6 +28,13 @@ target metadata are not included automatically; Hue v2 cached targets and HA sce
 entity lists are supported. Existing installations retain manual scene selections;
 save the lighting options with automatic matching enabled to opt in.
 
+Vehicles can optionally use a PNG, JPEG, WebP or GIF already stored in Home
+Assistant's `www` directory. Choose its `/local/...` path in the vehicle options
+(maximum 5 MiB). Companion publishes only an opaque image capability and serves
+verified bytes through a paired, revision-checked endpoint, not provider URLs.
+Remember that Home Assistant's own `/local` route may publicly serve files in
+`www`; do not store sensitive pictures there. No vehicle commands are enabled.
+
 See the [integration guide](custom_components/athena_companion/README.md) for
 configuration, target verification, connection/API details and rollback.
 
