@@ -1,14 +1,14 @@
 """ATHENA's explicitly exposed, deterministic Companion contract."""
 
 DOMAIN = "athena_companion"
-VERSION = "0.0.2"
+VERSION = "0.0.3"
 BASE_URL = "/api/athena_companion/v1"
 GROUPS = ("home", "lights", "energy", "vehicles", "security", "environment")
 ENERGY_ROLES = ("home", "grid", "solar", "battery", "battery_soc", "ev", "solarToEv", "batteryToEv")
 VEHICLE_ROLES = {
     "battery": ["sensor"],
     "range": ["sensor"],
-    "charging": ["sensor", "binary_sensor"],
+    "charging": ["sensor", "binary_sensor", "switch"],
     "charging_time": ["sensor"],
     "mileage": ["sensor"],
     "movement": ["binary_sensor", "sensor"],
@@ -17,6 +17,13 @@ VEHICLE_ROLES = {
     "climate": ["climate", "sensor", "binary_sensor", "switch"],
     "location": ["device_tracker"],
     "indicator": ["sensor", "binary_sensor"],
+    "command": ["button"],
+}
+CONTROL_ROLES = {
+    "security": {"alarm": ["alarm_control_panel"], "lock": ["lock"],
+                 "camera_privacy": ["switch", "input_boolean"]},
+    "vehicles": {"lock_state": ["lock"], "charging": ["switch"],
+                 "climate": ["climate", "switch"], "command": ["button"]},
 }
 SECURITY_ROLES = {
     "alarm": ["alarm_control_panel"],

@@ -45,7 +45,7 @@ Versioned HTTP endpoints under `/api/athena_companion/v1`:
 All responses are JSON and marked `no-store`. No HA bearer credential is issued.
 Capabilities and area/vehicle identifiers are opaque HMAC IDs. Source entity IDs,
 entity-picture URLs, alarm codes and credentials are not projected.
-Pairing is limited to five attempts/minute and lighting to 30 actions/minute.
+Pairing is limited to five attempts/minute and controls to 30 actions/minute.
 
 ## Exposure and controls
 
@@ -71,9 +71,43 @@ to opt in. Disable it for manual-only behavior; saved manual scenes are kept.
 
 Lighting controls must be enabled explicitly. Device capabilities bound brightness,
 RGB and Kelvin controls. Scenes are controllable only when every target is an
-exposed light. There is no generic service proxy, unlock/disarm, vehicle control,
-camera transport, planner or agent execution path. Capabilities are re-resolved
-for every action and exposure revisions must match.
+exposed light. Security and vehicle controls have separate per-source,
+per-action opt-in under **Configure -> Device controls**. Only directly mapped
+sources are eligible; recursive group members do not inherit permission.
+Existing installations gain no controls automatically. Clear a selection to
+revoke it. Removing a source, changing exposure, revoking pairing, unavailable
+sources, unsupported features or absent native services block execution.
+Capabilities are re-resolved for every action and exposure revisions must match.
+Pairing is checked again after reading an action request body.
+
+The new command contract is parameterless: every descriptor is
+`{action, parameters: {}}`, and every request must send `parameters: {}`.
+
+| Kind | Eligible source domain | Semantic actions |
+| --- | --- | --- |
+| `security.lock` / `vehicle.lock_state` | `lock` | `lock`, `unlock` |
+| `security.alarm` | `alarm_control_panel` | `arm_home`, `arm_away`, `arm_night`, `arm_vacation`, `arm_custom_bypass`, `disarm` |
+| `security.camera_privacy` | `switch`, `input_boolean` | `turn_on`, `turn_off` |
+| `vehicle.charging` | `switch` | `turn_on`, `turn_off` |
+| `vehicle.climate` | `switch`, `climate` | `turn_on`, `turn_off` |
+| `vehicle.command` | `button` | `press` |
+
+Alarm arm modes require the matching native supported-feature bit. Disarm is
+available only when `code_format` explicitly reports no code; arm actions require
+that same code-free declaration or `code_arm_required: false`. Missing code
+metadata fails closed. Companion does not store, request, forward or bypass
+alarm codes. Required-code actions must be performed through Home Assistant.
+Climate turn-on/off requires its native TURN_ON/TURN_OFF feature respectively.
+Scene and button timestamps can be unknown before their first activation without
+making the source unavailable; their `observedAt` remains the source timestamp.
+Native switch direction is literal: Companion never guesses whether on means
+privacy enabled or disabled, charging started or stopped.
+
+Arm/disarm maps internally to HA's fixed `alarm_arm_*` / `alarm_disarm` services;
+other command names map to the same-named service on the selected domain.
+No generic service proxy, raw entity target, arbitrary parameters, camera stream,
+planner or agent execution path is exposed. A named vehicle button is an explicit
+command; informational vehicle groups do not become commands.
 
 Energy sources are explicitly assigned measured roles. Only W/kW/MW and battery
 state-of-charge % are accepted; optional dotted attribute paths and unit overrides
@@ -87,16 +121,28 @@ future timestamps over 60 seconds rejected. Unchanged lights are not stale merel
 because they have not changed recently.
 
 Security coverage counts selected sources and recursively selected group members,
-not every possible entry point. Missing members make coverage incomplete.
+not every possible entry point. `coverage.security.scope` is `mapped_sources`;
+`complete` means all mapped sources and their verified members are available,
+not whole-property security. Optional unmapped categories do not make configured,
+complete sources partial. `coverage.security.roles` provides
+`{configured, scope, total, available, complete}` for each role; unconfigured
+roles remain unknown (`configured: false`, `complete: false`).
+Each security capability's `attributes.coverage` has the same fields, with total
+and available counting unique recursively mapped leaves. Group and per-role
+totals count exposed capabilities, including containers. Missing, restored,
+unavailable, malformed, cyclic or unsupported members make coverage incomplete.
+Smoke/water/motion binary detection states are forwarded literally (on/off).
 Alarm disarmed never means the property is secure.
 
 ## Vehicle pictures
 
-Configure an optional **Vehicle picture** for each vehicle in Configure -> Vehicles.
+Configure an optional **First vehicle picture** and **Additional vehicle pictures**
+for each vehicle in Configure -> Vehicles (at most eight total).
 Use a `/local/...` path to an existing PNG, JPEG, WebP or GIF under Home Assistant's
 `www` directory, for example `/local/vehicles/car.png`. The form verifies the file
-before saving. Leave the field empty to remove it; readings and other vehicle
-settings are preserved. No provider `entity_picture` URLs are forwarded.
+before saving. Additional pictures are separate native text-list entries in
+swipe order. Clear the relevant field/list to remove pictures; readings and
+other vehicle settings are preserved. No provider `entity_picture` URLs are forwarded.
 
 Only regular, nonlinked files inside the resolved `www` directory are accepted.
 External URLs, traversal, encoded paths, query strings, fragments and tokens are
@@ -105,13 +151,16 @@ images rather than trusted by extension. **Files in `www` may also be publicly
 accessible through Home Assistant's `/local` route**; do not put sensitive images
 there. The Companion image endpoint itself always requires its paired credential.
 
-A configured picture adds one `vehicle.image` capability with opaque `id`,
+A configured picture adds its own `vehicle.image` capability with opaque `id`,
 `attributes.vehicleId`, `attributes.vehicleLabel`, `attributes.role: "image"`,
-`state: null`, `unit: null` and `controls: []`, listed in `groups.vehicles`.
+`attributes.pictureIndex` (zero-based configured order), `state: null`,
+`unit: null` and `controls: []`, listed in `groups.vehicles`.
 `available: true` means a picture is configured, not that disk contents are
 continuously checked. No raw image path or URL appears in the snapshot.
-The stable image capability ID is scoped to the vehicle; changing/removing its
-picture changes the snapshot revision. Vehicles remain entirely read-only.
+The legacy first image ID remains scoped to the vehicle. Additional image IDs
+are scoped to the vehicle and selected path, without exposing that path; reordering
+preserves their IDs and changes `pictureIndex`. Duplicate paths are exposed once.
+Changing/removing/reordering pictures changes the snapshot revision.
 
 Fetch bytes with
 `GET /api/athena_companion/v1/vehicle-images/{capability_id}?revision={snapshot_revision}`

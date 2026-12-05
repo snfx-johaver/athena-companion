@@ -8,8 +8,21 @@ from typing import Any
 
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 
-from .const import ENERGY_ROLES, GROUPS, LIGHT_ATTRIBUTES, VERSION
-from .policy import capability_id, controls, energy_value, revision
+from .const import CONTROL_ROLES, ENERGY_ROLES, GROUPS, LIGHT_ATTRIBUTES, SECURITY_ROLES, VERSION
+from .policy import action_service, capability_id, controls, energy_value, revision, vehicle_pictures
+
+
+def control_sources(options: dict) -> set[str]:
+    result = set()
+    for group, roles in CONTROL_ROLES.items():
+        mappings = [options.get("security", {})] if group == "security" else [
+            vehicle.get("sources", {}) for vehicle in options.get("vehicles", [])
+        ]
+        for mapping in mappings:
+            for role, domains in roles.items():
+                result.update(entity for entity in mapping.get(role, [])
+                              if entity.split(".")[0] in domains)
+    return result
 
 
 def area_for(hass, entity_id: str) -> str | None:
@@ -140,6 +153,7 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
     groups: dict[str, list[str]] = {group: [] for group in GROUPS}
     capabilities: dict[str, dict] = {}
     dispatch: dict[str, dict] = {}
+    selected_control_sources = control_sources(options)
 
     def identifier(key: str) -> str:
         return capability_id(secret, key)
@@ -153,8 +167,8 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
         output_state = state.state if state else None
         output_unit = attrs.get("unit_of_measurement")
         available = state is not None and state.state not in {"unavailable", "unknown"} and not attrs.get("restored")
-        # Scenes have no meaningful state until first activation.
-        if entity_id.startswith("scene.") and state and not attrs.get("restored"):
+        # Scenes and buttons have no meaningful state until first activation.
+        if entity_id.startswith(("scene.", "button.")) and state and not attrs.get("restored"):
             available = state.state != "unavailable"
         public_attrs: dict[str, Any] = {"role": role, "stale": False, **(metadata or {})}
         if attrs.get("device_class"):
@@ -178,7 +192,18 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
             available = bool(available and valid and not public_attrs["stale"])
             if not valid:
                 public_attrs["reason"] = "Invalid measurement or incompatible unit"
-        descriptor = controls(entity_id.split(".")[0], attrs, bool(allow_control and available))
+        domain = entity_id.split(".")[0]
+        if group == "security" and domain not in SECURITY_ROLES[role]:
+            available = False
+            public_attrs["reason"] = "Group member is not a supported source for this role"
+        selected_actions = [
+            action for action, sources in options.get("controls", {}).items()
+            if entity_id in sources and entity_id in selected_control_sources
+            and domain in CONTROL_ROLES.get(group, {}).get(role, [])
+        ]
+        descriptor = controls(domain, attrs, bool(available and (allow_control or selected_actions)), selected_actions)
+        descriptor = [item for item in descriptor
+                      if hass.services.has_service(*action_service(item["action"], domain))]
         area_id = light_area(hass, entity_id) if group == "lights" else area_for(hass, entity_id)
         area = ar.async_get(hass).async_get_area(area_id) if area_id else None
         cap = {
@@ -244,16 +269,19 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
             groups["energy"].append(cap_id)
     for vehicle in options.get("vehicles", []):
         vehicle_id = identifier(f"vehicle:{vehicle['id']}")
-        if vehicle.get("picture"):
-            cap_id = identifier(f"vehicle:{vehicle['id']}:image")
+        for picture_index, picture in enumerate(vehicle_pictures(vehicle)):
+            key = f"vehicle:{vehicle['id']}:image"
+            if picture != vehicle.get("picture"):
+                key += f":{picture}"
+            cap_id = identifier(key)
             capabilities[cap_id] = {
                 "id": cap_id, "kind": "vehicle.image", "label": f"{vehicle['label']} picture",
                 "available": True, "observedAt": None, "state": None, "unit": None,
                 "attributes": {"role": "image", "stale": False, "vehicleId": vehicle_id,
-                               "vehicleLabel": vehicle["label"]}, "controls": [],
+                               "vehicleLabel": vehicle["label"], "pictureIndex": picture_index}, "controls": [],
             }
             groups["vehicles"].append(cap_id)
-            dispatch[cap_id] = {"entity_id": None, "picture": vehicle["picture"], "controls": [], "available": True}
+            dispatch[cap_id] = {"entity_id": None, "picture": picture, "controls": [], "available": True}
         for role, entity_ids in vehicle.get("sources", {}).items():
             for entity_id in entity_ids:
                 expose("vehicles", role, entity_id, key=f"vehicle:{vehicle['id']}:{role}:{entity_id}",
@@ -268,13 +296,37 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
                     continue
                 visited.add(target)
                 cap = expose("security", role, target)
-                children = [child for child in members(hass, target) if child.startswith(("binary_sensor.", "lock.", "sensor."))]
+                children = members(hass, target)
                 cap["attributes"]["memberIds"] = [identifier(f"security.{role}:{child}") for child in children]
-                cap["attributes"]["coverage"] = {
-                    "configured": True, "total": len(children) or 1,
-                    "available": sum(bool(hass.states.get(child) and hass.states.get(child).state not in {"unknown", "unavailable"}) for child in children) if children else int(cap["available"]),
-                }
+                state = hass.states.get(target)
+                raw_members = state.attributes.get("entity_id") if state else None
+                dispatch[cap["id"]]["coverage_valid"] = bool(
+                    state and ("entity_id" not in state.attributes or (
+                        isinstance(raw_members, (list, tuple, set, frozenset)) and raw_members
+                        and all(isinstance(child, str) for child in raw_members)
+                    )))
                 pending.extend(children)
+
+    def source_coverage(cap_id: str, ancestors: frozenset[str] = frozenset()) -> tuple[set[str], bool]:
+        cap = capabilities.get(cap_id)
+        if cap is None or cap_id in ancestors:
+            return {cap_id}, False
+        children = cap["attributes"].get("memberIds", [])
+        leaves = set()
+        complete = cap["available"] and dispatch[cap_id]["coverage_valid"]
+        for child in children:
+            child_leaves, child_complete = source_coverage(child, ancestors | {cap_id})
+            leaves.update(child_leaves)
+            complete = complete and child_complete
+        return leaves or {cap_id}, bool(complete)
+
+    for cap_id in groups["security"]:
+        leaves, complete = source_coverage(cap_id)
+        capabilities[cap_id]["attributes"]["coverage"] = {
+            "configured": True, "scope": "mapped_sources", "total": len(leaves),
+            "available": sum(bool(capabilities.get(leaf, {}).get("available")) for leaf in leaves),
+            "complete": complete,
+        }
     for entity_id in options.get("environment", {}).get("entities", []):
         expose("environment", entity_id.split(".")[0], entity_id)
     coverage = {
@@ -282,6 +334,17 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
                 "total": len(ids), "complete": bool(ids) and all(capabilities[item]["available"] for item in ids)}
         for group, ids in groups.items()
     }
+    coverage["security"]["scope"] = "mapped_sources"
+    coverage["security"]["complete"] = bool(groups["security"]) and all(
+        capabilities[item]["attributes"]["coverage"]["complete"] for item in groups["security"])
+    coverage["security"]["roles"] = {}
+    for role in SECURITY_ROLES:
+        ids = [item for item in groups["security"] if capabilities[item]["attributes"]["role"] == role]
+        coverage["security"]["roles"][role] = {
+            "configured": bool(ids), "scope": "mapped_sources", "total": len(ids),
+            "available": sum(capabilities[item]["available"] for item in ids),
+            "complete": bool(ids) and all(capabilities[item]["attributes"]["coverage"]["complete"] for item in ids),
+        }
     return {
         "version": 1, "companionVersion": VERSION, "generatedAt": now.isoformat(),
         "revision": revision({**options, "resolved": [

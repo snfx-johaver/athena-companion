@@ -6,8 +6,9 @@ ATHENA through a separate, revocable connection.
 Choose rooms or light groups and matching scenes are linked automatically from
 verified Home Assistant targets, not guessed names. Lighting controls are opt-in;
 scenes outside your selected lights cannot be activated. Home overview, energy,
-vehicles, security and environment data are optional. Everything except lighting
-is read-only.
+vehicles, security and environment data are optional. Security and vehicle
+commands require separate, explicit per-source selection in **Device controls**;
+other categories remain read-only.
 
 ## Installation
 
@@ -32,8 +33,10 @@ Vehicles can optionally use a PNG, JPEG, WebP or GIF already stored in Home
 Assistant's `www` directory. Choose its `/local/...` path in the vehicle options
 (maximum 5 MiB). Companion publishes only an opaque image capability and serves
 verified bytes through a paired, revision-checked endpoint, not provider URLs.
-Remember that Home Assistant's own `/local` route may publicly serve files in
-`www`; do not store sensitive pictures there. No vehicle commands are enabled.
+Add additional paths in swipe order (at most eight pictures total). Remember
+that Home Assistant's own `/local` route may publicly serve files in `www`;
+do not store sensitive pictures there. Vehicle commands stay disabled until
+you select the exact mapped sources and actions in **Device controls**.
 
 See the [integration guide](custom_components/athena_companion/README.md) for
 configuration, target verification, connection/API details and rollback.

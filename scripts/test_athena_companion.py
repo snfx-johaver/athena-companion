@@ -67,7 +67,7 @@ def state(source_id, value, **attributes):
 
 def make_hass(options, values):
     entry = SimpleNamespace(options=options, data={"id_secret": "private-key"}, entry_id="test")
-    hass = SimpleNamespace(states=States(values), services=SimpleNamespace(async_call=AsyncMock()),
+    hass = SimpleNamespace(states=States(values), services=SimpleNamespace(async_call=AsyncMock(), has_service=lambda *args: True),
                            data={}, areas={}, entities={}, devices={})
     hass.config_entries = SimpleNamespace(async_update_entry=lambda target, **kwargs: setattr(target, "options", kwargs["options"]))
     hass.config = SimpleNamespace(path=lambda name: str(ROOT / name))
@@ -76,8 +76,10 @@ def make_hass(options, values):
 
 
 def snapshot_namespace():
-    namespace = {name: getattr(policy, name) for name in ("capability_id", "controls", "energy_value", "revision")}
-    namespace.update({name: getattr(constants, name) for name in ("ENERGY_ROLES", "GROUPS", "LIGHT_ATTRIBUTES", "VERSION")})
+    namespace = {name: getattr(policy, name) for name in (
+        "action_service", "capability_id", "controls", "energy_value", "revision", "vehicle_pictures")}
+    namespace.update({name: getattr(constants, name) for name in (
+        "CONTROL_ROLES", "ENERGY_ROLES", "GROUPS", "LIGHT_ATTRIBUTES", "SECURITY_ROLES", "VERSION")})
     namespace.update({
         "Counter": Counter, "datetime": datetime, "timezone": timezone,
         "er": SimpleNamespace(async_get=lambda hass: SimpleNamespace(async_get=hass.entities.get)),
@@ -85,11 +87,86 @@ def snapshot_namespace():
         "ar": SimpleNamespace(async_get=lambda hass: SimpleNamespace(async_get_area=hass.areas.get)),
     })
     return load_definitions(COMPONENT / "snapshot.py",
-        ["area_for", "members", "scene_targets", "light_targets", "verified_scene_targets",
+        ["control_sources", "area_for", "members", "scene_targets", "light_targets", "verified_scene_targets",
          "light_area", "selected_lights", "discover_scenes", "build_snapshot"], namespace)
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_security_coverage_is_complete_for_mapped_sources_not_optional_roles(self):
+        hass, entry = make_hass({"security": {"opening": ["binary_sensor.windows"]}}, {
+            "binary_sensor.windows": state("binary_sensor.windows", "off", entity_id=["binary_sensor.nested"]),
+            "binary_sensor.nested": state("binary_sensor.nested", "off", entity_id=["binary_sensor.window"]),
+            "binary_sensor.window": state("binary_sensor.window", "off"),
+        })
+        ns = snapshot_namespace()
+        snapshot, dispatch = ns["build_snapshot"](hass, entry)
+        coverage = snapshot["coverage"]["security"]
+        self.assertTrue(coverage["complete"])
+        self.assertEqual(coverage["scope"], "mapped_sources")
+        self.assertTrue(coverage["roles"]["opening"]["complete"])
+        self.assertFalse(coverage["roles"]["alarm"]["configured"])
+        parent = next(cap for cap in snapshot["capabilities"]
+                      if dispatch[cap["id"]]["entity_id"] == "binary_sensor.windows")
+        self.assertEqual(parent["attributes"]["coverage"]["total"], 1)
+        self.assertTrue(parent["attributes"]["coverage"]["complete"])
+        for change in ("restored", "missing", "cycle", "unsupported", "malformed"):
+            with self.subTest(change=change):
+                original = dict(hass.states.values)
+                original_attrs = dict(hass.states.get("binary_sensor.window").attributes)
+                if change == "restored":
+                    hass.states.get("binary_sensor.window").attributes["restored"] = True
+                elif change == "missing":
+                    del hass.states.values["binary_sensor.window"]
+                elif change == "cycle":
+                    hass.states.get("binary_sensor.window").attributes["entity_id"] = ["binary_sensor.windows"]
+                elif change == "unsupported":
+                    hass.states.get("binary_sensor.window").attributes["entity_id"] = ["switch.other"]
+                    hass.states.values["switch.other"] = state("switch.other", "off")
+                else:
+                    hass.states.get("binary_sensor.window").attributes["entity_id"] = "binary_sensor.other"
+                current, _ = ns["build_snapshot"](hass, entry)
+                self.assertFalse(current["coverage"]["security"]["complete"])
+                hass.states.values = original
+                hass.states.get("binary_sensor.window").attributes = original_attrs
+
+    def test_device_controls_are_exact_opt_in_and_do_not_inherit_to_members(self):
+        options = {
+            "security": {"lock": ["lock.group"], "camera_privacy": ["switch.privacy", "binary_sensor.privacy"]},
+            "vehicles": [{"id": "car", "label": "Car", "sources": {
+                "lock_state": ["lock.car"], "charging": ["switch.charger"],
+                "climate": ["climate.car"], "command": ["button.horn"], "indicator": ["switch.unmapped"],
+            }}],
+            "controls": {"unlock": ["lock.group", "lock.child", "lock.car", "lock.unmapped"],
+                         "turn_on": ["switch.privacy", "binary_sensor.privacy", "switch.charger", "climate.car", "switch.unmapped"],
+                         "press": ["button.horn"]},
+        }
+        hass, entry = make_hass(options, {
+            "lock.group": state("lock.group", "locked", entity_id=["lock.child"]),
+            "lock.child": state("lock.child", "locked"), "lock.car": state("lock.car", "locked"),
+            "switch.privacy": state("switch.privacy", "off"), "binary_sensor.privacy": state("binary_sensor.privacy", "off"),
+            "switch.charger": state("switch.charger", "off"), "climate.car": state("climate.car", "off", supported_features=256),
+            "button.horn": state("button.horn", "unknown"), "switch.unmapped": state("switch.unmapped", "off"),
+            "lock.unmapped": state("lock.unmapped", "locked"),
+        })
+        ns = snapshot_namespace()
+        snapshot, dispatch = ns["build_snapshot"](hass, entry)
+        caps = {target["entity_id"]: next(cap for cap in snapshot["capabilities"] if cap["id"] == cap_id)
+                for cap_id, target in dispatch.items()}
+        for entity_id in ("lock.group", "lock.car", "switch.privacy", "switch.charger", "climate.car", "button.horn"):
+            self.assertEqual(len(caps[entity_id]["controls"]), 1)
+            self.assertEqual(caps[entity_id]["controls"][0]["parameters"], {})
+        for entity_id in ("lock.child", "binary_sensor.privacy", "switch.unmapped"):
+            self.assertEqual(caps[entity_id]["controls"], [])
+        self.assertNotIn("lock.unmapped", caps)
+        self.assertEqual(caps["button.horn"]["kind"], "vehicle.command")
+        self.assertTrue(caps["button.horn"]["available"])
+        hass.services.has_service = lambda domain, service: domain != "switch"
+        filtered = ns["build_snapshot"](hass, entry)[0]["capabilities"]
+        self.assertTrue(all(not cap["controls"] for cap in filtered if cap["kind"] in {
+            "security.camera_privacy", "vehicle.charging"}))
+        entry.options.pop("controls")
+        self.assertTrue(all(not cap["controls"] for cap in ns["build_snapshot"](hass, entry)[0]["capabilities"]))
+
     def test_explicit_sources_coverage_privacy_and_scene_bounds(self):
         hass, entry = make_hass({
             "lights": {"entities": ["light.room"], "scenes": ["scene.safe", "scene.unsafe"], "allow_controls": True},
@@ -259,6 +336,40 @@ class ProjectionTests(unittest.TestCase):
 
 
 class ControlTests(unittest.TestCase):
+    def test_alarm_codes_and_native_features_bound_actions(self):
+        all_modes = ["arm_home", "arm_away", "arm_night", "arm_vacation", "arm_custom_bypass", "disarm"]
+        exposed = policy.controls("alarm_control_panel", {"supported_features": 55, "code_format": None}, True, all_modes)
+        self.assertEqual({item["action"] for item in exposed}, set(all_modes))
+        self.assertEqual(policy.validate_action("arm_home", {}, exposed, "alarm_control_panel"),
+                         ("alarm_control_panel", "alarm_arm_home", {}))
+        for attrs in ({}, {"supported_features": 55}, {"supported_features": 55, "code_format": "number"},
+                      {"supported_features": 55, "code_format": "text", "code_arm_required": True}):
+            self.assertEqual(policy.controls("alarm_control_panel", attrs, True, all_modes), [])
+        no_arm_code = policy.controls("alarm_control_panel", {
+            "supported_features": 2, "code_format": "number", "code_arm_required": False,
+        }, True, all_modes)
+        self.assertEqual(no_arm_code, [{"action": "arm_away", "parameters": {}}])
+        with self.assertRaises(policy.CapabilityError):
+            policy.validate_action("disarm", {"code": "1234"}, exposed, "alarm_control_panel")
+        self.assertEqual(policy.controls("climate", {"supported_features": 128}, True, ["turn_on", "turn_off"]),
+                         [{"action": "turn_off", "parameters": {}}])
+        self.assertEqual(policy.controls("climate", {}, True, ["turn_on", "turn_off"]), [])
+        class Features(int):
+            pass
+        self.assertEqual(policy.controls("climate", {"supported_features": Features(256)}, True, ["turn_on"]),
+                         [{"action": "turn_on", "parameters": {}}])
+
+    def test_parameterless_controls_never_accept_targets_codes_or_services(self):
+        for domain, action in (("lock", "unlock"), ("switch", "turn_on"), ("input_boolean", "turn_off"),
+                               ("button", "press")):
+            allowed = policy.controls(domain, {}, True, [action])
+            self.assertEqual(policy.validate_action(action, {}, allowed, domain), (domain, action, {}))
+            for parameters in ({"entity_id": "lock.other"}, {"code": "1234"}, {"service": "restart"}):
+                with self.subTest(domain=domain, parameters=parameters), self.assertRaises(policy.CapabilityError):
+                    policy.validate_action(action, parameters, allowed, domain)
+        with self.assertRaises(policy.CapabilityError):
+            policy.validate_action("unlock", {}, [{"action": "unlock", "parameters": {}}], "switch")
+
     def test_rejects_sensitive_services_extra_targets_and_invalid_values(self):
         allowed = policy.controls("light", {
             "supported_color_modes": ["rgb", "color_temp"],
@@ -298,7 +409,7 @@ class SelectorStub:
 
 def options_flow(options=None, values=None):
     selectors = SimpleNamespace(NumberSelectorMode=SimpleNamespace(BOX="box"))
-    for kind in ("Entity", "Area", "Select", "Number"):
+    for kind in ("Entity", "Area", "Select", "Number", "Text"):
         setattr(selectors, f"{kind}Selector", SelectorStub)
         setattr(selectors, f"{kind}SelectorConfig", lambda **kwargs: kwargs)
     ns = load_definitions(COMPONENT / "config_flow.py", ["_entities", "CompanionOptionsFlow"], {
@@ -308,6 +419,9 @@ def options_flow(options=None, values=None):
         "SECURITY_ROLES": constants.SECURITY_ROLES, "VEHICLE_ROLES": constants.VEHICLE_ROLES,
         "DOMAIN": constants.DOMAIN, "CapabilityError": policy.CapabilityError,
         "validate_energy": policy.validate_energy,
+        "CONTROL_ACTIONS": policy.CONTROL_ACTIONS, "action_service": policy.action_service,
+        "supported_controls": policy.supported_controls, "vehicle_pictures": policy.vehicle_pictures,
+        "control_sources": snapshot_namespace()["control_sources"],
         "Path": Path, "VehicleImageError": vehicle_image.VehicleImageError,
         "picture_parts": vehicle_image.picture_parts, "read_vehicle_image": vehicle_image.read_vehicle_image,
     })
@@ -317,6 +431,49 @@ def options_flow(options=None, values=None):
 
 
 class OptionsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_control_form_selects_only_mapped_supported_sources_and_revokes(self):
+        flow = options_flow({
+            "security": {"lock": ["lock.front"], "alarm": ["alarm_control_panel.code"]},
+            "controls": {"unlock": ["lock.front", "lock.hidden"]},
+        }, {
+            "lock.front": state("lock.front", "locked"),
+            "lock.hidden": state("lock.hidden", "locked"),
+            "alarm_control_panel.code": state("alarm_control_panel.code", "armed_away", code_format="number", supported_features=2),
+        })
+        form = await flow.async_step_controls()
+        self.assertEqual({field.schema for field in form["data_schema"].schema}, {"lock", "unlock"})
+        for field, selection in form["data_schema"].schema.items():
+            self.assertEqual(selection.config["include_entities"], ["lock.front"])
+            if field.schema == "unlock":
+                self.assertEqual(field.default(), ["lock.front"])
+        self.assertEqual((await flow.async_step_controls({"unlock": ["lock.hidden"]}))["errors"],
+                         {"base": "invalid_controls"})
+        self.assertEqual((await flow.async_step_controls({"disarm": ["alarm_control_panel.code"]}))["errors"],
+                         {"base": "invalid_controls"})
+        saved = await flow.async_step_controls({"unlock": ["lock.front"]})
+        self.assertEqual(saved["data"]["controls"], {"unlock": ["lock.front"]})
+        cleared = await flow.async_step_controls({})
+        self.assertEqual(cleared["data"]["controls"], {})
+
+    async def test_vehicle_additional_pictures_validate_all_paths_and_limit(self):
+        with TemporaryDirectory() as temp:
+            www = Path(temp)
+            for name in ("first.png", "second.png"):
+                Image.new("RGB", (2, 2)).save(www / name)
+            flow = options_flow({"vehicles": [{
+                "id": "car", "label": "Car", "picture": "/local/first.png", "sources": {"command": ["button.horn"]},
+            }]})
+            flow._vehicle_id = "car"
+            flow.hass.config.path = lambda name: str(www)
+            saved = await flow.async_step_vehicle({"label": "Car", "pictures": ["/local/second.png"]})
+            vehicle = saved["data"]["vehicles"][0]
+            self.assertEqual(vehicle["picture"], "/local/first.png")
+            self.assertEqual(vehicle["pictures"], ["/local/second.png"])
+            self.assertEqual(vehicle["sources"], {"command": ["button.horn"]})
+            for pictures in (["/local/missing.png"], ["/local/second.png"] * 8):
+                result = await flow.async_step_vehicle({"label": "Car", "pictures": pictures})
+                self.assertEqual(result["errors"], {"picture": "invalid_vehicle_image"})
+
     async def test_lighting_default_and_saved_manual_choices_survive_simple_save(self):
         flow = options_flow({
             "lights": {"entities": ["light.old"], "scenes": ["scene.saved"], "excluded_scenes": ["scene.hidden"]},
@@ -400,10 +557,18 @@ class OptionsTests(unittest.IsolatedAsyncioTestCase):
         strings = json.loads((ROOT / COMPONENT / "strings.json").read_text(encoding="utf-8"))
         english = json.loads((ROOT / COMPONENT / "translations" / "en.json").read_text(encoding="utf-8"))
         self.assertEqual(strings, english)
-        flow = options_flow()
+        flow = options_flow({
+            "security": {"lock": ["lock.front"], "alarm": ["alarm_control_panel.home"],
+                         "camera_privacy": ["switch.privacy"]},
+            "vehicles": [{"id": "car", "label": "Car", "sources": {"command": ["button.horn"]}}],
+        }, {
+            "lock.front": state("lock.front", "locked"),
+            "alarm_control_panel.home": state("alarm_control_panel.home", "disarmed", code_format=None, supported_features=55),
+            "switch.privacy": state("switch.privacy", "off"), "button.horn": state("button.horn", "unknown"),
+        })
         flow._lights, flow._energy = {}, {}
         for step in ("lights", "light_scenes", "home", "environment", "energy", "energy_advanced",
-                     "security", "vehicles", "vehicle"):
+                     "security", "controls", "vehicles", "vehicle"):
             form = await getattr(flow, f"async_step_{step}")()
             fields = {key.schema for key in form["data_schema"].schema}
             self.assertEqual(fields, set(strings["options"]["step"][step]["data"]), step)
@@ -437,6 +602,28 @@ class OptionsTests(unittest.IsolatedAsyncioTestCase):
 
 
 class VehicleImageTests(unittest.TestCase):
+    def test_multiple_images_have_opaque_stable_ids_and_order(self):
+        hass, entry = make_hass({"vehicles": [{
+            "id": "car", "label": "Car", "picture": "/local/first.png",
+            "pictures": ["/local/second.png", "/local/third.png", "/local/second.png"], "sources": {},
+        }]}, {})
+        ns = snapshot_namespace()
+        snapshot, dispatch = ns["build_snapshot"](hass, entry)
+        images = snapshot["capabilities"]
+        self.assertEqual(len(images), 3)
+        self.assertEqual([cap["attributes"]["pictureIndex"] for cap in images], [0, 1, 2])
+        self.assertEqual(images[0]["id"], policy.capability_id("private-key", "vehicle:car:image"))
+        ids = {target["picture"]: key for key, target in dispatch.items()}
+        self.assertNotIn("/local/", json.dumps(snapshot))
+        self.assertEqual(len({cap["attributes"]["vehicleId"] for cap in images}), 1)
+        entry.options["vehicles"][0]["pictures"] = ["/local/third.png", "/local/second.png"]
+        reordered, reordered_dispatch = ns["build_snapshot"](hass, entry)
+        self.assertNotEqual(reordered["revision"], snapshot["revision"])
+        self.assertEqual({target["picture"]: key for key, target in reordered_dispatch.items()}, ids)
+        entry.options["vehicles"][0]["pictures"] = []
+        remaining, _ = ns["build_snapshot"](hass, entry)
+        self.assertEqual(len(remaining["capabilities"]), 1)
+
     def test_allowed_media_are_verified_by_content(self):
         with TemporaryDirectory() as temp:
             www = Path(temp)
@@ -530,9 +717,9 @@ class Content:
             yield self.value[offset:offset + size]
 
 
-def request(body=None, token=None):
+def request(body=None, token=None, query=None):
     return SimpleNamespace(content_type="application/json",
-        content=Content(json.dumps(body).encode()), headers={"Authorization": f"Bearer {token}"} if token else {}, query={})
+        content=Content(json.dumps(body).encode()), headers={"Authorization": f"Bearer {token}"} if token else {}, query=query or {})
 
 
 class ProtocolTests(unittest.IsolatedAsyncioTestCase):
@@ -566,6 +753,88 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], 200)
         self.assertNotIn(result["payload"]["token"], json.dumps(self.entry.options))
         return result["payload"]["token"], code
+
+    async def test_security_and_vehicle_dispatch_use_only_exact_native_services(self):
+        self.entry.options.update({
+            "security": {"lock": ["lock.front"], "alarm": ["alarm_control_panel.home"],
+                         "camera_privacy": ["input_boolean.privacy"]},
+            "vehicles": [{"id": "car", "label": "Car", "sources": {
+                "command": ["button.horn"], "climate": ["climate.car"], "charging": ["switch.charger"],
+                "lock_state": ["lock.car"],
+            }}],
+            "controls": {
+                "lock": ["lock.front"], "unlock": ["lock.car"], "arm_away": ["alarm_control_panel.home"],
+                "disarm": ["alarm_control_panel.home"], "turn_on": ["input_boolean.privacy", "switch.charger"],
+                "turn_off": ["climate.car"], "press": ["button.horn"],
+            },
+        })
+        for entity_id, value, attrs in (
+            ("lock.front", "locked", {}), ("lock.car", "locked", {}),
+            ("alarm_control_panel.home", "disarmed", {"supported_features": 2, "code_format": None}),
+            ("input_boolean.privacy", "off", {}), ("switch.charger", "off", {}),
+            ("climate.car", "off", {"supported_features": 128}), ("button.horn", "unknown", {}),
+        ):
+            self.hass.states.values[entity_id] = state(entity_id, value, **attrs)
+        token, _ = await self.pair()
+        snapshot, dispatch = self.ns["build_snapshot"](self.hass, self.entry)
+        for cap in snapshot["capabilities"]:
+            target = dispatch[cap["id"]]["entity_id"]
+            if target == "light.a":
+                continue
+            for control in cap["controls"]:
+                body = {"capabilityId": cap["id"], "action": control["action"],
+                        "parameters": {}, "expectedRevision": snapshot["revision"]}
+                result = await self.action_view.post(request(body, token))
+                self.assertEqual(result["status"], 200)
+                domain, service = policy.action_service(control["action"], target.split(".")[0])
+                self.hass.services.async_call.assert_awaited_with(
+                    domain, service, {"entity_id": target}, blocking=True)
+        public = json.dumps(snapshot)
+        self.assertNotIn("alarm_control_panel.home", public)
+        self.assertNotIn("code_format", public)
+
+    async def test_device_controls_revalidate_code_features_availability_and_exposure(self):
+        self.entry.options.update({
+            "security": {"alarm": ["alarm_control_panel.home"]},
+            "controls": {"arm_away": ["alarm_control_panel.home"], "disarm": ["alarm_control_panel.home"]},
+        })
+        alarm = state("alarm_control_panel.home", "disarmed", code_format=None, supported_features=2)
+        self.hass.states.values[alarm.entity_id] = alarm
+        token, _ = await self.pair()
+        snapshot = (await self.snapshot_view.get(request(token=token)))["payload"]
+        cap = next(cap for cap in snapshot["capabilities"] if cap["kind"] == "security.alarm")
+        body = {"capabilityId": cap["id"], "action": "disarm", "parameters": {},
+                "expectedRevision": snapshot["revision"]}
+        alarm.attributes["code_format"] = "number"
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 400)
+        alarm.attributes["code_format"] = None
+        body["action"] = "arm_away"
+        alarm.attributes["supported_features"] = 0
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 400)
+        alarm.attributes["supported_features"] = 2
+        alarm.state = "unavailable"
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 503)
+        alarm.state = "disarmed"
+        self.hass.services.has_service = lambda domain, service: domain != "alarm_control_panel"
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 400)
+        self.hass.services.has_service = lambda *args: True
+        self.entry.options["controls"] = {}
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 409)
+        body["expectedRevision"] = self.ns["build_snapshot"](self.hass, self.entry)[0]["revision"]
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 400)
+        self.hass.services.async_call.assert_not_called()
+
+    async def test_action_rechecks_pairing_after_body_io(self):
+        token, _ = await self.pair()
+        snapshot = self.ns["build_snapshot"](self.hass, self.entry)[0]
+        body = {"capabilityId": snapshot["capabilities"][0]["id"], "action": "turn_off",
+                "parameters": {}, "expectedRevision": snapshot["revision"]}
+        async def revoke_during_read(_request):
+            self.entry.options.pop("pairing")
+            return body
+        with patch.dict(self.ns, {"_body": revoke_during_read}):
+            self.assertEqual((await self.action_view.post(request(body, token)))["status"], 401)
+        self.hass.services.async_call.assert_not_called()
 
     async def test_pair_single_use_rotation_revocation_and_expiry(self):
         token, code = await self.pair()
@@ -619,6 +888,35 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         body["expectedRevision"] = refreshed["revision"]
         self.assertEqual((await self.action_view.post(request(body, token)))["status"], 403)
         self.hass.services.async_call.assert_not_called()
+
+    async def test_each_selected_picture_has_separate_revision_checked_transport(self):
+        with TemporaryDirectory() as temp:
+            www = Path(temp)
+            for name, color in (("first.png", "red"), ("second.png", "blue")):
+                Image.new("RGB", (2, 2), color).save(www / name)
+            self.hass.config.path = lambda name: str(www)
+            self.entry.options["vehicles"] = [{
+                "id": "car", "label": "Car", "picture": "/local/first.png",
+                "pictures": ["/local/second.png"], "sources": {},
+            }]
+            token, _ = await self.pair()
+            snapshot = (await self.snapshot_view.get(request(token=token)))["payload"]
+            images = [cap for cap in snapshot["capabilities"] if cap["kind"] == "vehicle.image"]
+            view = self.ns["VehicleImageView"](self.hass)
+            for cap, name in zip(images, ("first.png", "second.png"), strict=True):
+                result = await view.get(request(token=token, query={"revision": snapshot["revision"]}), cap["id"])
+                self.assertEqual(result["body"], (www / name).read_bytes())
+                self.assertEqual(result["content_type"], "image/png")
+                body = {"capabilityId": cap["id"], "action": "turn_on", "parameters": {},
+                        "expectedRevision": snapshot["revision"]}
+                self.assertEqual((await self.action_view.post(request(body, token)))["status"], 400)
+            self.entry.options["vehicles"][0]["pictures"] = []
+            self.assertEqual((await view.get(request(token=token, query={"revision": snapshot["revision"]}),
+                                             images[1]["id"]))["status"], 409)
+            current = (await self.snapshot_view.get(request(token=token)))["payload"]
+            self.assertEqual((await view.get(request(token=token, query={"revision": current["revision"]}),
+                                             images[1]["id"]))["status"], 403)
+            self.hass.services.async_call.assert_not_called()
 
     async def test_vehicle_image_read_authorization_revision_and_media(self):
         with TemporaryDirectory() as temp:

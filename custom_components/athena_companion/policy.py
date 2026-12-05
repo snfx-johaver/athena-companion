@@ -22,13 +22,49 @@ def revision(options: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(exposed, sort_keys=True).encode()).hexdigest()[:24]
 
 
-def controls(domain: str, attributes: dict[str, Any], enabled: bool) -> list[dict]:
+CONTROL_SERVICES = {
+    "lock": {"lock": "lock", "unlock": "unlock"},
+    "alarm_control_panel": {
+        "arm_home": "alarm_arm_home", "arm_away": "alarm_arm_away",
+        "arm_night": "alarm_arm_night", "arm_vacation": "alarm_arm_vacation",
+        "arm_custom_bypass": "alarm_arm_custom_bypass", "disarm": "alarm_disarm",
+    },
+    "switch": {"turn_on": "turn_on", "turn_off": "turn_off"},
+    "input_boolean": {"turn_on": "turn_on", "turn_off": "turn_off"},
+    "climate": {"turn_on": "turn_on", "turn_off": "turn_off"},
+    "button": {"press": "press"},
+}
+CONTROL_ACTIONS = tuple(dict.fromkeys(action for actions in CONTROL_SERVICES.values() for action in actions))
+
+
+def supported_controls(domain: str, attributes: dict[str, Any]) -> list[dict]:
+    actions = list(CONTROL_SERVICES.get(domain, {}))
+    features = attributes.get("supported_features", 0)
+    if not isinstance(features, int) or isinstance(features, bool):
+        features = 0
+    if domain == "alarm_control_panel":
+        modes = {"arm_home": 1, "arm_away": 2, "arm_night": 4,
+                 "arm_custom_bypass": 16, "arm_vacation": 32}
+        # Never send or bypass an alarm code. Unknown code requirements fail closed.
+        code_free = "code_format" in attributes and attributes["code_format"] is None
+        actions = [action for action in actions if (
+            code_free if action == "disarm" else
+            bool(features & modes[action]) and (code_free or attributes.get("code_arm_required") is False)
+        )]
+    if domain == "climate":
+        actions = [action for action in actions if features & (256 if action == "turn_on" else 128)]
+    return [{"action": action, "parameters": {}} for action in actions]
+
+
+def controls(domain: str, attributes: dict[str, Any], enabled: bool,
+             selected_actions: list[str] | None = None) -> list[dict]:
     if not enabled:
         return []
     if domain == "scene":
         return [{"action": "activate_scene", "parameters": {}}]
     if domain != "light":
-        return []
+        return [item for item in supported_controls(domain, attributes)
+                if item["action"] in (selected_actions or [])]
     result = [{"action": action, "parameters": {}} for action in ("turn_on", "turn_off")]
     modes = set(attributes.get("supported_color_modes", []))
     if modes - {"onoff", "unknown"}:
@@ -47,7 +83,21 @@ def controls(domain: str, attributes: dict[str, Any], enabled: bool) -> list[dic
     return result
 
 
-def validate_action(action: str, parameters: dict, allowed: list[dict]) -> tuple[str, str, dict]:
+def action_service(action: str, domain: str) -> tuple[str, str]:
+    if action == "activate_scene" and domain in {"scene", "light"}:
+        return "scene", "turn_on"
+    if domain == "light" and action in {
+        "turn_on", "turn_off", "set_brightness", "set_rgb_color", "set_color_temperature",
+    }:
+        return "light", "turn_off" if action == "turn_off" else "turn_on"
+    service = CONTROL_SERVICES.get(domain, {}).get(action)
+    if service is None:
+        raise CapabilityError("Capability domain mismatch")
+    return domain, service
+
+
+def validate_action(action: str, parameters: dict, allowed: list[dict],
+                    domain: str = "light") -> tuple[str, str, dict]:
     descriptor = next((item for item in allowed if item["action"] == action), None)
     if descriptor is None:
         raise CapabilityError("This capability does not expose that action")
@@ -63,9 +113,18 @@ def validate_action(action: str, parameters: dict, allowed: list[dict]) -> tuple
             rule = rule["items"]
         if any(type(number) is not int or not rule["min"] <= number <= rule["max"] for number in values):
             raise CapabilityError("Action parameter outside supported range")
-    if action == "activate_scene":
-        return "scene", "turn_on", {}
-    return "light", "turn_off" if action == "turn_off" else "turn_on", dict(parameters)
+    target_domain, service = action_service(action, domain)
+    return target_domain, service, dict(parameters)
+
+
+def vehicle_pictures(vehicle: dict) -> list[str]:
+    additional = vehicle.get("pictures", [])
+    if not isinstance(additional, list):
+        raise CapabilityError("Vehicle pictures must be a list")
+    pictures = ([vehicle["picture"]] if vehicle.get("picture") else []) + additional
+    if len(pictures) > 8 or any(not isinstance(path, str) or not path for path in pictures):
+        raise CapabilityError("Select at most eight nonempty vehicle picture paths")
+    return list(dict.fromkeys(pictures))
 
 
 def validate_energy(config: dict, states: dict[str, Any]) -> None:

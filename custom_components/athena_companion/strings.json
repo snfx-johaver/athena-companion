@@ -13,13 +13,14 @@
     "step": {
       "init": {
         "title": "ATHENA Companion",
-        "description": "Choose what ATHENA can see. Start with Lights and scenes or any category you need; leave the rest empty. Save each category, then return here to connect ATHENA. Only lighting can be controlled, and only if you enable it.",
+        "description": "Choose what ATHENA can see. Each category is optional. Lighting controls are opt-in; select individual security and vehicle commands separately in Device controls. Save each category, then return here to connect ATHENA.",
         "menu_options": {
           "home": "Home overview sources",
           "lights": "Lights and scenes",
           "energy": "Energy and power",
           "vehicles": "Vehicles",
-          "security": "Read-only security",
+          "security": "Security sources",
+          "controls": "Device controls (opt-in)",
           "environment": "Environment",
           "pair": "Connect or reconnect ATHENA",
           "revoke": "Disconnect ATHENA"
@@ -93,16 +94,21 @@
         }
       },
       "security": {
-        "title": "Read-only security",
-        "description": "Only selected sources and their group members are exposed. A disarmed alarm never implies a secure property. Coverage describes selected sources only. No unlock or arm/disarm actions are supported.",
+        "title": "Security sources",
+        "description": "Only selected sources and their group members are exposed. A disarmed alarm never implies a secure property. Coverage describes mapped sources only, not the whole property. Controls stay off until individual commands are selected in Device controls.",
         "data": {"alarm": "Alarm", "lock": "Locks", "opening": "Doors and windows", "motion": "Motion", "camera_privacy": "Camera privacy indicators", "smoke": "Smoke detectors", "water": "Water leak detectors"}
       },
-      "vehicles": {"title": "Vehicles", "description": "Add a vehicle or choose one to edit. Each vehicle has its own readings; everything is read-only.", "data": {"vehicle": "Vehicle to configure"}},
+      "controls": {
+        "title": "Device controls (opt-in)",
+        "description": "Select exact sources for each command. Only directly mapped security and vehicle sources with supported commands are listed; group members do not inherit permission. Alarm commands requiring codes are unavailable. Turn on/off means the native switch or climate action, not an inferred privacy or charging state. Button press executes the selected vehicle command. These commands can affect real devices; leave empty to disable.",
+        "data": {"lock": "Allow lock", "unlock": "Allow unlock", "arm_home": "Allow arm home", "arm_away": "Allow arm away", "arm_night": "Allow arm night", "arm_vacation": "Allow arm vacation", "arm_custom_bypass": "Allow arm custom bypass", "disarm": "Allow code-free disarm", "turn_on": "Allow turn on", "turn_off": "Allow turn off", "press": "Allow vehicle command button press"}
+      },
+      "vehicles": {"title": "Vehicles", "description": "Add a vehicle or choose one to edit. Each vehicle has its own sources. Commands stay off until selected in Device controls.", "data": {"vehicle": "Vehicle to configure"}},
       "vehicle": {
         "title": "Vehicle sources",
-        "description": "Select sources for this vehicle. Map location is separately explicit and shares coordinates with authenticated ATHENA. All vehicle data is read-only. Leave unsupported readings unconfigured.",
-        "data": {"label": "Vehicle name", "picture": "Vehicle picture (optional)", "battery": "State of charge", "range": "Range", "charging": "Charging status", "charging_time": "Remaining charge time", "mileage": "Mileage", "movement": "Movement", "lock_state": "Lock status", "opening": "Openings", "climate": "Climate status", "location": "Map tracker (shares location)", "indicator": "Other indicators", "remove": "Remove this vehicle"},
-        "data_description": {"picture": "Path to a PNG, JPEG, WebP or GIF already in Home Assistant's www directory, for example /local/vehicles/car.png. Maximum 5 MiB. No external URLs, linked files, query strings or tokens. Leave empty to remove. Files in www may also be publicly accessible through Home Assistant /local; do not use sensitive images."}
+        "description": "Select sources for this vehicle. Map location is separately explicit and shares coordinates with authenticated ATHENA. Leave unsupported readings unconfigured. Mapping a switch, lock, climate source or command button does not enable control; select commands separately in Device controls.",
+        "data": {"label": "Vehicle name", "picture": "First vehicle picture (optional)", "pictures": "Additional vehicle pictures (optional)", "battery": "State of charge", "range": "Range", "charging": "Charging status / switch", "charging_time": "Remaining charge time", "mileage": "Mileage", "movement": "Movement", "lock_state": "Lock status", "opening": "Openings", "climate": "Climate status", "location": "Map tracker (shares location)", "indicator": "Other indicators", "command": "Named vehicle command buttons (opt-in separately)", "remove": "Remove this vehicle"},
+        "data_description": {"picture": "Path to a PNG, JPEG, WebP or GIF already in Home Assistant's www directory, for example /local/vehicles/car.png. Maximum 5 MiB. No external URLs, linked files, query strings or tokens. Leave empty to remove. Files in www may also be publicly accessible through Home Assistant /local; do not use sensitive images.", "pictures": "Add separate /local/... paths in swipe order after the first picture. At most eight pictures total; each is verified with the same restrictions as the first picture."}
       },
       "pair": {
         "title": "Pair ATHENA",
@@ -110,7 +116,7 @@
       },
       "revoke": {"title": "Disconnect ATHENA", "description": "Submit to stop ATHENA Companion access immediately. Your selected rooms and sources are kept so you can reconnect later. Other integrations and HA MCP are unaffected."}
     },
-    "error": {"invalid_energy": "Use power sources in W/kW/MW and battery charge in %. A source cannot also be declared absent. Calculated home load requires the explicit boundary and no measured home source.", "invalid_vehicle_image": "Choose an existing /local/ PNG, JPEG, WebP or GIF inside www, at most 5 MiB and 25 million pixels. External URLs, traversal, links and query strings are not allowed."},
+    "error": {"invalid_controls": "Select only currently mapped sources and their supported commands. Alarm codes and arbitrary services are not supported.", "invalid_energy": "Use power sources in W/kW/MW and battery charge in %. A source cannot also be declared absent. Calculated home load requires the explicit boundary and no measured home source.", "invalid_vehicle_image": "Choose at most eight existing /local/ PNG, JPEG, WebP or GIF files inside www, each at most 5 MiB and 25 million pixels. External URLs, traversal, links and query strings are not allowed."},
     "abort": {"not_loaded": "Load the integration before pairing."}
   },
   "selector": {
