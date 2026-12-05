@@ -12,7 +12,8 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 
 from .const import DOMAIN, ENERGY_ROLES, HOME_DOMAINS, SECURITY_ROLES, VEHICLE_ROLES
-from .policy import CapabilityError, validate_energy
+from .policy import CONTROL_ACTIONS, CapabilityError, action_service, supported_controls, validate_energy, vehicle_pictures
+from .snapshot import control_sources
 from .vehicle_image import VehicleImageError, read_vehicle_image
 
 
@@ -50,7 +51,7 @@ class CompanionOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input=None):
         return self.async_show_menu(step_id="init", menu_options=[
-            "lights", "home", "environment", "energy", "vehicles", "security", "pair", "revoke",
+            "lights", "home", "environment", "energy", "vehicles", "security", "controls", "pair", "revoke",
         ])
 
     async def async_step_home(self, user_input=None):
@@ -167,6 +168,33 @@ class CompanionOptionsFlow(config_entries.OptionsFlow):
             for role, domains in SECURITY_ROLES.items()
         }))
 
+    async def async_step_controls(self, user_input=None):
+        candidates = {action: [] for action in CONTROL_ACTIONS}
+        for entity_id in sorted(control_sources(self.config_entry.options)):
+            state = self.hass.states.get(entity_id)
+            if state is None:
+                continue
+            domain = entity_id.split(".")[0]
+            for item in supported_controls(domain, dict(state.attributes)):
+                if self.hass.services.has_service(*action_service(item["action"], domain)):
+                    candidates[item["action"]].append(entity_id)
+        current = self.config_entry.options.get("controls", {})
+        errors = {}
+        if user_input is not None:
+            if (set(user_input) - set(candidates) or any(
+                not isinstance(sources, list) or any(source not in candidates[action] for source in sources)
+                for action, sources in user_input.items() if action in candidates
+            )):
+                errors["base"] = "invalid_controls"
+            else:
+                return self._save("controls", {action: list(dict.fromkeys(sources))
+                                               for action, sources in user_input.items() if sources})
+        return self.async_show_form(step_id="controls", data_schema=vol.Schema({
+            vol.Optional(action, default=[source for source in current.get(action, []) if source in sources]):
+                selector.EntitySelector(selector.EntitySelectorConfig(include_entities=sources, multiple=True))
+            for action, sources in candidates.items() if sources
+        }), errors=errors)
+
     async def async_step_vehicles(self, user_input=None):
         vehicles = self.config_entry.options.get("vehicles", [])
         if user_input is not None:
@@ -186,28 +214,33 @@ class CompanionOptionsFlow(config_entries.OptionsFlow):
         if user_input is not None:
             user_input = dict(user_input)
             picture = user_input.get("picture", current.get("picture", ""))
-            if picture and not user_input.get("remove", False):
+            pictures = user_input.get("pictures", current.get("pictures", []))
+            if not user_input.get("remove", False):
                 try:
-                    await self.hass.async_add_executor_job(
-                        read_vehicle_image, Path(self.hass.config.path("www")), picture)
-                except VehicleImageError:
+                    for path in vehicle_pictures({"picture": picture, "pictures": pictures}):
+                        await self.hass.async_add_executor_job(
+                            read_vehicle_image, Path(self.hass.config.path("www")), path)
+                except (VehicleImageError, CapabilityError):
                     errors["picture"] = "invalid_vehicle_image"
             if errors:
-                current = {**current, "label": user_input.get("label", ""), "picture": picture,
+                current = {**current, "label": user_input.get("label", ""), "picture": picture, "pictures": pictures,
                            "sources": {**current.get("sources", {}), **{
                                key: value for key, value in user_input.items() if key in VEHICLE_ROLES}}}
             else:
                 vehicles = [vehicle for vehicle in vehicles if vehicle["id"] != self._vehicle_id]
                 if not user_input.pop("remove", False):
                     picture = user_input.pop("picture", current.get("picture", ""))
+                    pictures = user_input.pop("pictures", current.get("pictures", []))
                     vehicles.append({
                         **current, "id": current.get("id", secrets.token_hex(8)),
-                        "label": user_input.pop("label"), "picture": picture,
+                        "label": user_input.pop("label"), "picture": picture, "pictures": pictures,
                         "sources": {**current.get("sources", {}), **user_input},
                     })
                 return self._save("vehicles", vehicles)
         schema = {vol.Required("label", default=current.get("label", "")): str}
         schema[vol.Optional("picture", default=current.get("picture", ""))] = str
+        schema[vol.Optional("pictures", default=current.get("pictures", []))] = selector.TextSelector(
+            selector.TextSelectorConfig(multiple=True))
         schema.update({
             vol.Optional(role, default=current.get("sources", {}).get(role, [])): _entities(domains)
             for role, domains in VEHICLE_ROLES.items()

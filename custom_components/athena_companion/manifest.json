@@ -1,7 +1,7 @@
 {
   "domain": "athena_companion",
   "name": "ATHENA Companion",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "config_flow": true,
   "documentation": "https://github.com/snfx-johaver/athena-companion",
   "codeowners": ["@snfx-johaver"],

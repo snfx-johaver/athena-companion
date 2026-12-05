@@ -125,6 +125,8 @@ class CompanionView(HomeAssistantView):
             return _error("rate_limited", "Too many control requests", 429)
         try:
             body = await _body(request)
+            if self.runtime() is not runtime or not self.authorized(request, runtime):
+                return _error("unauthorized", "Companion connection changed", 401)
             if set(body) != {"capabilityId", "action", "parameters", "expectedRevision"}:
                 raise CapabilityError("Unexpected or missing action fields")
             snapshot, dispatch = build_snapshot(self.hass, runtime.entry)
@@ -137,7 +139,8 @@ class CompanionView(HomeAssistantView):
                 return _error("not_exposed", "Capability is not exposed", 403)
             if not target["available"]:
                 return _error("unavailable", "Selected source is unavailable", 503)
-            domain, service, parameters = validate_action(body["action"], body["parameters"], target["controls"])
+            domain, service, parameters = validate_action(
+                body["action"], body["parameters"], target["controls"], (target["entity_id"] or "").split(".")[0])
             if target["entity_id"].split(".")[0] != domain:
                 raise CapabilityError("Capability domain mismatch")
             await self.hass.services.async_call(domain, service,
@@ -147,8 +150,8 @@ class CompanionView(HomeAssistantView):
         except CapabilityError as err:
             return _error("invalid_action", str(err), 400)
         except (HomeAssistantError, TimeoutError):
-            _LOGGER.warning("ATHENA lighting control failed", exc_info=True)
-            return _error("control_failed", "Home Assistant could not complete the lighting action", 503)
+            _LOGGER.warning("ATHENA Companion control failed", exc_info=True)
+            return _error("control_failed", "Home Assistant could not complete the selected action", 503)
 
     async def pair(self, request: web.Request, runtime: CompanionRuntime) -> web.Response:
         if _limited(runtime.pair_attempts, 5):
