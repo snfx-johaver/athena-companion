@@ -15,10 +15,15 @@
         "title": "ATHENA Companion",
         "description": "Choose what ATHENA can see. Each category is optional. Lighting controls are opt-in; select individual security and vehicle commands separately in Device controls. Save each category, then return here to connect ATHENA.",
         "menu_options": {
-          "home": "Home overview sources", "lights": "Lights and scenes", "energy": "Energy and power",
-          "vehicles": "Vehicles",           "security": "Security sources",
-          "controls": "Device controls (opt-in)", "environment": "Environment",
-          "pair": "Connect or reconnect ATHENA", "revoke": "Disconnect ATHENA"
+          "home": "Home overview sources",
+          "lights": "Lights and scenes",
+          "energy": "Energy and power",
+          "vehicles": "Vehicles",
+          "security": "Security sources",
+          "controls": "Device controls (opt-in)",
+          "environment": "Environment",
+          "pair": "Connect or reconnect ATHENA",
+          "revoke": "Disconnect ATHENA"
         }
       },
       "home": {
@@ -96,14 +101,31 @@
       "controls": {
         "title": "Device controls (opt-in)",
         "description": "Select exact sources for each command. Only directly mapped security and vehicle sources with supported commands are listed; group members do not inherit permission. Alarm commands requiring codes are unavailable. Turn on/off means the native switch or climate action, not an inferred privacy or charging state. Button press executes the selected vehicle command. These commands can affect real devices; leave empty to disable.",
-        "data": {"lock": "Allow lock", "unlock": "Allow unlock", "arm_home": "Allow arm home", "arm_away": "Allow arm away", "arm_night": "Allow arm night", "arm_vacation": "Allow arm vacation", "arm_custom_bypass": "Allow arm custom bypass", "disarm": "Allow code-free disarm", "turn_on": "Allow turn on", "turn_off": "Allow turn off", "press": "Allow vehicle command button press"}
+        "data": {"lock": "Allow lock", "unlock": "Allow unlock", "arm_home": "Allow arm home", "arm_away": "Allow arm away", "arm_night": "Allow arm night", "arm_vacation": "Allow arm vacation", "arm_custom_bypass": "Allow arm custom bypass", "disarm": "Allow code-free disarm", "turn_on": "Allow turn on", "turn_off": "Allow turn off", "press": "Allow vehicle command button press", "set_value": "Allow setting selected number", "select_option": "Allow selecting an available option"}
       },
       "vehicles": {"title": "Vehicles", "description": "Add a vehicle or choose one to edit. Each vehicle has its own sources. Commands stay off until selected in Device controls.", "data": {"vehicle": "Vehicle to configure"}},
       "vehicle": {
         "title": "Vehicle sources",
         "description": "Select sources for this vehicle. Map location is separately explicit and shares coordinates with authenticated ATHENA. Leave unsupported readings unconfigured. Mapping a switch, lock, climate source or command button does not enable control; select commands separately in Device controls.",
-        "data": {"label": "Vehicle name", "picture": "First vehicle picture (optional)", "pictures": "Additional vehicle pictures (optional)", "battery": "State of charge", "range": "Range", "charging": "Charging status / switch", "charging_time": "Remaining charge time", "mileage": "Mileage", "movement": "Movement", "lock_state": "Lock status", "opening": "Openings", "climate": "Climate status", "location": "Map tracker (shares location)", "indicator": "Other indicators", "command": "Named vehicle command buttons (opt-in separately)", "remove": "Remove this vehicle"},
+        "data": {"label": "Vehicle name", "image_entity": "Dynamic vehicle image entity (optional)", "picture": "First vehicle picture (optional)", "pictures": "Additional vehicle pictures (optional)", "configure_card": "Configure detailed vehicle card", "battery": "State of charge", "range": "Range", "charging": "Charging status / switch", "charging_time": "Remaining charge time", "mileage": "Mileage", "movement": "Movement", "lock_state": "Lock status", "opening": "Openings", "climate": "Climate status", "location": "Map tracker (shares location)", "indicator": "Other indicators", "command": "Named vehicle command buttons (opt-in separately)", "remove": "Remove this vehicle"},
         "data_description": {"picture": "Path to a PNG, JPEG, WebP or GIF already in Home Assistant's www directory, for example /local/vehicles/car.png. Maximum 5 MiB. No external URLs, linked files, query strings or tokens. Leave empty to remove. Files in www may also be publicly accessible through Home Assistant /local; do not use sensitive images.", "pictures": "Add separate /local/... paths in swipe order after the first picture. At most eight pictures total; each is verified with the same restrictions as the first picture."}
+      },
+      "vehicle_card": {
+        "title": "Detailed vehicle card",
+        "description": "Explicitly assign each supported reading or device. History shares up to 12 hours of recorded location with paired ATHENA; enabling this does not enable commands. Select each control separately in Device controls. Missing readings remain unavailable.",
+        "data": {
+          "card_profile": "Enable detailed vehicle card", "history_enabled": "Share recorded location history", "native_anchor": "Mapped Audi source identifying the vehicle", "native_actions": "Allow selected vehicle service actions", "native_cloud_refresh": "Allow refresh of all Audi accounts",
+          "battery_soc": "Battery charge", "range": "Range", "charge_target": "Charge target number",
+          "charge_state": "Charge state", "charging": "Charging indicator", "charge_mode": "Charge mode reading", "charge_mode_select": "Charge mode selector", "charge_power": "Charge power", "charge_rate": "Charge rate", "charge_remaining": "Charge remaining", "charge_completion": "Charge completion", "plug_state": "Plug state", "plug_lock": "Plug lock", "external_power": "External power", "charge_led": "Charge LED",
+          "climate_state": "Climate state", "climate_remaining": "Climate remaining", "climate_at_unlock": "Climate at unlock", "seat_front_left": "Front left seat", "seat_front_right": "Front right seat", "seat_rear_left": "Rear left seat", "seat_rear_right": "Rear right seat",
+          "opening_doors": "Doors aggregate", "opening_windows": "Windows aggregate", "opening_hood": "Hood", "opening_trunk": "Trunk", "parking_lights": "Parking lights", "door_front_left": "Front left door", "door_front_right": "Front right door", "door_rear_left": "Rear left door", "door_rear_right": "Rear right door", "window_front_left": "Front left window", "window_front_right": "Front right window", "window_rear_left": "Rear left window", "window_rear_right": "Rear right window", "window_heating": "Window heating setting", "preheater": "Preheater setting",
+          "location": "Location tracker", "location_updated": "Location updated", "flash_lights": "Flash lights button", "refresh_vehicle_data": "Vehicle refresh button", "movement": "Movement", "lock": "Lock", "mileage": "Mileage", "inspection": "Inspection", "car_type": "Car type", "engine_type": "Engine type", "engine_range": "Engine range", "last_updated": "Last updated", "liability": "Liability", "recall": "Recall", "inspection_expiry": "Inspection expiry", "registration": "Registration"
+        },
+        "data_description": {
+          "native_anchor": "Choose an already mapped, available Audi integration source associated with this vehicle. Device identifiers stay in Home Assistant.",
+          "native_actions": "Each action is independently enabled. Home Assistant checks device support and may reject a request. Acceptance does not confirm the physical result.",
+          "native_cloud_refresh": "This refreshes all loaded Audi accounts, not only this vehicle. Enable separately only if that broader scope is intended."
+        }
       },
       "pair": {
         "title": "Pair ATHENA",
@@ -111,12 +133,18 @@
       },
       "revoke": {"title": "Disconnect ATHENA", "description": "Submit to stop ATHENA Companion access immediately. Your selected rooms and sources are kept so you can reconnect later. Other integrations and HA MCP are unaffected."}
     },
-    "error": {"invalid_controls": "Select only currently mapped sources and their supported commands. Alarm codes and arbitrary services are not supported.", "invalid_energy": "Use power sources in W/kW/MW and battery charge in %. A source cannot also be declared absent. Calculated home load requires the explicit boundary and no measured home source.", "invalid_vehicle_image": "Choose at most eight existing /local/ PNG, JPEG, WebP or GIF files inside www, each at most 5 MiB and 25 million pixels. External URLs, traversal, links and query strings are not allowed."},
+    "error": {"invalid_controls": "Select only currently mapped sources and their supported commands. Alarm codes and arbitrary services are not supported.", "invalid_energy": "Use power sources in W/kW/MW and battery charge in %. A source cannot also be declared absent. Calculated home load requires the explicit boundary and no measured home source.", "invalid_image_entity": "Select an existing Home Assistant image entity.", "invalid_card_sources": "Select existing sources of the supported type for each field.", "invalid_native_vehicle": "Select a currently available, mapped Audi source associated with its integration device, and only the listed vehicle actions.", "invalid_vehicle_image": "Choose at most eight existing /local/ PNG, JPEG, WebP or GIF files inside www, each at most 5 MiB and 25 million pixels. External URLs, traversal, links and query strings are not allowed."},
     "abort": {"not_loaded": "Load the integration before pairing."}
   },
   "selector": {
     "gridPositive": {"options": {"import": "Buying power from the grid (import)", "export": "Sending power to the grid (export)"}},
     "batteryPositive": {"options": {"charge": "Charging the battery", "discharge": "Using stored battery power"}},
-    "homeBoundary": {"options": {"unknown": "Not confirmed - do not calculate home power", "excludes_battery_charging": "Confirmed: home load excludes battery charging"}}
+    "homeBoundary": {"options": {"unknown": "Not confirmed - do not calculate home power", "excludes_battery_charging": "Confirmed: home load excludes battery charging"}},
+    "native_actions": {"options": {
+      "start_charger": "Start charging", "stop_charger": "Stop charging", "start_timed_charger": "Start timed charging",
+      "stop_climatisation": "Stop climate control", "start_window_heating": "Start window heating", "stop_window_heating": "Stop window heating", "stop_preheater": "Stop preheater",
+      "refresh_vehicle_data": "Refresh vehicle data", "start_climate_control": "Start climate at 21 C", "start_climate_control_glass": "Start climate at 21 C with glass heating",
+      "start_climate_control_glass_seats": "Start climate at 21 C with glass and four seats", "start_auxiliary_heating_20": "Start auxiliary heating for 20 minutes", "start_auxiliary_heating_40": "Start auxiliary heating for 40 minutes"
+    }}
   }
 }

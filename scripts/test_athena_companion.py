@@ -10,8 +10,10 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import importlib.util
+from io import BytesIO
 import json
 import logging
+import math
 from pathlib import Path
 import secrets
 from tempfile import TemporaryDirectory
@@ -75,23 +77,79 @@ def make_hass(options, values):
     return hass, entry
 
 
+def native_namespace():
+    tree = ast.parse((ROOT / COMPONENT / "native_vehicle.py").read_text(encoding="utf-8"))
+    nodes = [node for node in tree.body if isinstance(node, (ast.Assign, ast.FunctionDef))]
+    namespace = {"vol": vol,
+                 "er": SimpleNamespace(async_get=lambda hass: SimpleNamespace(async_get=hass.entities.get)),
+                 "dr": SimpleNamespace(async_get=lambda hass: SimpleNamespace(async_get=hass.devices.get))}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), "native_vehicle.py", "exec"), namespace)
+    return namespace
+
+
 def snapshot_namespace():
     namespace = {name: getattr(policy, name) for name in (
         "action_service", "capability_id", "controls", "energy_value", "revision", "vehicle_pictures")}
     namespace.update({name: getattr(constants, name) for name in (
-        "CONTROL_ROLES", "ENERGY_ROLES", "GROUPS", "LIGHT_ATTRIBUTES", "SECURITY_ROLES", "VERSION")})
+        "CARD_SLOTS", "CONTROL_ROLES", "ENERGY_ROLES", "GROUPS", "LIGHT_ATTRIBUTES", "SECURITY_ROLES", "VERSION")})
     namespace.update({
         "Counter": Counter, "datetime": datetime, "timezone": timezone,
         "er": SimpleNamespace(async_get=lambda hass: SimpleNamespace(async_get=hass.entities.get)),
         "dr": SimpleNamespace(async_get=lambda hass: SimpleNamespace(async_get=hass.devices.get)),
         "ar": SimpleNamespace(async_get=lambda hass: SimpleNamespace(async_get_area=hass.areas.get)),
     })
+    namespace.update({name: native_namespace()[name] for name in ("NATIVE_ACTIONS", "native_payload", "resolve_native_device")})
     return load_definitions(COMPONENT / "snapshot.py",
         ["control_sources", "area_for", "members", "scene_targets", "light_targets", "verified_scene_targets",
          "light_area", "selected_lights", "discover_scenes", "build_snapshot"], namespace)
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_native_action_allowlist_has_only_fixed_reference_commands(self):
+        ns = native_namespace()
+        names = set(ns["NATIVE_ACTIONS"])
+        self.assertEqual(names, {
+            "start_charger", "stop_charger", "start_timed_charger", "stop_climatisation",
+            "start_window_heating", "stop_window_heating", "stop_preheater", "refresh_vehicle_data",
+            "refresh_cloud_data", "start_climate_control", "start_climate_control_glass",
+            "start_climate_control_glass_seats", "start_auxiliary_heating_20", "start_auxiliary_heating_40",
+        })
+        self.assertEqual(ns["NATIVE_ACTIONS"]["start_auxiliary_heating_20"][1], {"duration": 20})
+        self.assertEqual(ns["NATIVE_ACTIONS"]["start_auxiliary_heating_40"][1], {"duration": 40})
+
+    def test_profile_slots_are_explicit_and_controls_remain_opt_in(self):
+        options = {"vehicles": [{"id": "car", "label": "Car", "card_profile": True,
+            "card_slots": {"charge_target": "number.target", "charge_mode_select": "select.mode",
+                           "seat_front_left": "switch.seat", "location": "device_tracker.car"},
+            "history_enabled": True, "sources": {}}],
+            "controls": {"set_value": ["number.target"], "select_option": ["select.mode"]}}
+        hass, entry = make_hass(options, {
+            "number.target": state("number.target", "80", min=20, max=100, step=5),
+            "select.mode": state("select.mode", "manual", options=["manual", "timer"]),
+            "switch.seat": state("switch.seat", "off"),
+            "device_tracker.car": state("device_tracker.car", "home", latitude=50, longitude=10),
+        })
+        snapshot, _ = snapshot_namespace()["build_snapshot"](hass, entry)
+        caps = {cap["attributes"]["cardSlot"]: cap for cap in snapshot["capabilities"]}
+        self.assertEqual(caps["charge_target"]["controls"][0]["parameters"]["value"]["step"], 5)
+        self.assertEqual(caps["charge_mode_select"]["controls"][0]["parameters"]["option"]["options"], ["manual", "timer"])
+        self.assertEqual(caps["seat_front_left"]["controls"], [])
+        self.assertTrue(caps["location"]["attributes"]["historyEnabled"])
+        self.assertNotIn("number.target", json.dumps(snapshot))
+        entry.options["vehicles"][0]["card_profile"] = False
+        self.assertEqual(snapshot_namespace()["build_snapshot"](hass, entry)[0]["capabilities"], [])
+
+    def test_number_and_select_controls_enforce_live_bounds_and_options(self):
+        number = policy.controls("number", {"min": 20, "max": 100, "step": 5}, True, ["set_value"])
+        for value in (19, 21, 101, True, float("nan"), 10 ** 400):
+            with self.subTest(value=value), self.assertRaises(policy.CapabilityError):
+                policy.validate_action("set_value", {"value": value}, number, "number")
+        self.assertEqual(policy.validate_action("set_value", {"value": 80}, number, "number")[2], {"value": 80})
+        selection = policy.controls("select", {"options": ["manual"]}, True, ["select_option"])
+        with self.assertRaises(policy.CapabilityError):
+            policy.validate_action("select_option", {"option": "timer"}, selection, "select")
+        self.assertEqual(policy.supported_controls("number", {"min": 0, "max": 100, "step": 0}), [])
+
     def test_security_coverage_is_complete_for_mapped_sources_not_optional_roles(self):
         hass, entry = make_hass({"security": {"opening": ["binary_sensor.windows"]}}, {
             "binary_sensor.windows": state("binary_sensor.windows", "off", entity_id=["binary_sensor.nested"]),
@@ -415,13 +473,15 @@ def options_flow(options=None, values=None):
     ns = load_definitions(COMPONENT / "config_flow.py", ["_entities", "CompanionOptionsFlow"], {
         "config_entries": SimpleNamespace(OptionsFlow=OptionsFlowStub),
         "selector": selectors, "vol": vol, "secrets": secrets,
-        "ENERGY_ROLES": constants.ENERGY_ROLES, "HOME_DOMAINS": constants.HOME_DOMAINS,
+        "CARD_SLOTS": constants.CARD_SLOTS, "ENERGY_ROLES": constants.ENERGY_ROLES, "HOME_DOMAINS": constants.HOME_DOMAINS,
         "SECURITY_ROLES": constants.SECURITY_ROLES, "VEHICLE_ROLES": constants.VEHICLE_ROLES,
         "DOMAIN": constants.DOMAIN, "CapabilityError": policy.CapabilityError,
         "validate_energy": policy.validate_energy,
         "CONTROL_ACTIONS": policy.CONTROL_ACTIONS, "action_service": policy.action_service,
         "supported_controls": policy.supported_controls, "vehicle_pictures": policy.vehicle_pictures,
         "control_sources": snapshot_namespace()["control_sources"],
+        "NATIVE_ACTIONS": native_namespace()["NATIVE_ACTIONS"],
+        "resolve_native_device": native_namespace()["resolve_native_device"],
         "Path": Path, "VehicleImageError": vehicle_image.VehicleImageError,
         "picture_parts": vehicle_image.picture_parts, "read_vehicle_image": vehicle_image.read_vehicle_image,
     })
@@ -431,6 +491,27 @@ def options_flow(options=None, values=None):
 
 
 class OptionsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_card_source_selection_requires_existing_supported_domains(self):
+        flow = options_flow(values={"number.target": state("number.target", "80")})
+        flow._card_vehicles = []
+        flow._card_vehicle = {"id": "car", "label": "Car", "sources": {}}
+        result = await flow.async_step_vehicle_card({"card_profile": True, "charge_target": "number.target"})
+        self.assertEqual(result["data"]["vehicles"][0]["card_slots"], {"charge_target": "number.target"})
+        result = await flow.async_step_vehicle_card({"card_profile": True, "charge_target": "sensor.other"})
+        self.assertEqual(result["errors"]["base"], "invalid_card_sources")
+
+    async def test_native_permissions_can_be_revoked_while_anchor_is_unavailable(self):
+        flow = options_flow()
+        flow._card_vehicles = []
+        flow._card_vehicle = {"id": "car", "label": "Car", "sources": {}, "card_profile": True,
+            "native_anchor": "lock.car", "native_actions": ["start_charger"], "native_cloud_refresh": True}
+        saved = await flow.async_step_vehicle_card({"card_profile": True, "native_anchor": "lock.car",
+                                                    "native_actions": [], "native_cloud_refresh": False})
+        self.assertEqual(saved["data"]["vehicles"][0]["native_actions"], [])
+        denied = await flow.async_step_vehicle_card({"card_profile": True, "native_anchor": "lock.car",
+                         "native_actions": ["start_charger", "stop_charger"], "native_cloud_refresh": False})
+        self.assertEqual(denied["errors"]["base"], "invalid_native_vehicle")
+
     async def test_control_form_selects_only_mapped_supported_sources_and_revokes(self):
         flow = options_flow({
             "security": {"lock": ["lock.front"], "alarm": ["alarm_control_panel.code"]},
@@ -560,15 +641,20 @@ class OptionsTests(unittest.IsolatedAsyncioTestCase):
         flow = options_flow({
             "security": {"lock": ["lock.front"], "alarm": ["alarm_control_panel.home"],
                          "camera_privacy": ["switch.privacy"]},
-            "vehicles": [{"id": "car", "label": "Car", "sources": {"command": ["button.horn"]}}],
+            "vehicles": [{"id": "car", "label": "Car", "sources": {"command": ["button.horn"]},
+                          "card_profile": True, "card_slots": {"charge_target": "number.target",
+                                                                 "charge_mode_select": "select.mode"}}],
         }, {
             "lock.front": state("lock.front", "locked"),
             "alarm_control_panel.home": state("alarm_control_panel.home", "disarmed", code_format=None, supported_features=55),
             "switch.privacy": state("switch.privacy", "off"), "button.horn": state("button.horn", "unknown"),
+            "number.target": state("number.target", "80", min=20, max=100, step=5),
+            "select.mode": state("select.mode", "manual", options=["manual"]),
         })
         flow._lights, flow._energy = {}, {}
+        flow._card_vehicles, flow._card_vehicle = [], {"id": "car"}
         for step in ("lights", "light_scenes", "home", "environment", "energy", "energy_advanced",
-                     "security", "controls", "vehicles", "vehicle"):
+                     "security", "controls", "vehicles", "vehicle", "vehicle_card"):
             form = await getattr(flow, f"async_step_{step}")()
             fields = {key.schema for key in form["data_schema"].schema}
             self.assertEqual(fields, set(strings["options"]["step"][step]["data"]), step)
@@ -602,6 +688,22 @@ class OptionsTests(unittest.IsolatedAsyncioTestCase):
 
 
 class VehicleImageTests(unittest.TestCase):
+    def test_dynamic_image_is_private_stable_and_tracks_state(self):
+        options = {"vehicles": [{"id": "car", "label": "Car", "image_entity": "image.car",
+                                 "picture": "/local/car.png", "sources": {}}]}
+        hass, entry = make_hass(options, {"image.car": state("image.car", "2026-01-01T10:00:00+00:00")})
+        first, _ = snapshot_namespace()["build_snapshot"](hass, entry)
+        images = first["capabilities"]
+        self.assertEqual([item["attributes"]["pictureIndex"] for item in images], [0, 1])
+        self.assertNotIn("image.car", json.dumps(first))
+        hass.states.values["image.car"].state = "2026-01-01T10:01:00+00:00"
+        second, _ = snapshot_namespace()["build_snapshot"](hass, entry)
+        self.assertEqual(first["revision"], second["revision"])
+        self.assertEqual(images[0]["id"], second["capabilities"][0]["id"])
+        self.assertNotEqual(images[0]["observedAt"], second["capabilities"][0]["observedAt"])
+        hass.states.values["image.car"].state = "unknown"
+        self.assertFalse(snapshot_namespace()["build_snapshot"](hass, entry)[0]["capabilities"][0]["available"])
+
     def test_multiple_images_have_opaque_stable_ids_and_order(self):
         hass, entry = make_hass({"vehicles": [{
             "id": "car", "label": "Car", "picture": "/local/first.png",
@@ -735,11 +837,18 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
             "HomeAssistantError": RuntimeError, "_LOGGER": logging.getLogger("companion.test"),
             "Path": Path, "VehicleImageError": vehicle_image.VehicleImageError,
             "read_vehicle_image": vehicle_image.read_vehicle_image,
+            "validate_image": vehicle_image.validate_image,
+            "async_get_image": AsyncMock(),
+            "datetime": datetime, "timedelta": timedelta, "timezone": timezone, "math": math,
+            "recorder_instance": lambda hass: hass.recorder,
+            "is_entity_recorded": lambda hass, entity_id: True,
+            "SQLAlchemyError": RuntimeError,
+            "history": SimpleNamespace(get_significant_states=lambda *args: {}),
             "web": SimpleNamespace(json_response=lambda payload, **kwargs: {"payload": payload, **kwargs},
                                    Response=lambda **kwargs: {"status": 200, **kwargs}),
         }
         self.ns = load_definitions(COMPONENT / "__init__.py", [
-            "CompanionRuntime", "_limited", "_response", "_error", "_body", "CompanionView", "VehicleImageView",
+            "CompanionRuntime", "_limited", "_response", "_error", "_body", "CompanionView", "VehicleImageView", "VehicleHistoryView",
         ], namespace)
         self.runtime = self.ns["CompanionRuntime"](self.entry)
         self.hass.data[constants.DOMAIN] = {"test": self.runtime}
@@ -917,6 +1026,130 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await view.get(request(token=token, query={"revision": current["revision"]}),
                                              images[1]["id"]))["status"], 403)
             self.hass.services.async_call.assert_not_called()
+
+    async def test_dynamic_image_fetch_rechecks_state_and_validates_bytes(self):
+        self.entry.options["vehicles"] = [{"id": "car", "label": "Car", "image_entity": "image.car", "sources": {}}]
+        self.hass.states.values["image.car"] = state("image.car", "2026-01-01T10:00:00+00:00")
+        token, _ = await self.pair()
+        snapshot, _ = self.ns["build_snapshot"](self.hass, self.entry)
+        cap = next(cap for cap in snapshot["capabilities"] if cap["kind"] == "vehicle.image")
+        req = request(token=token, query={"revision": snapshot["revision"]})
+        stream = BytesIO()
+        Image.new("RGB", (2, 2)).save(stream, format="PNG")
+        self.ns["async_get_image"].return_value = SimpleNamespace(content=stream.getvalue())
+        view = self.ns["VehicleImageView"](self.hass)
+        response = await view.get(req, cap["id"])
+        self.assertEqual(response["body"], stream.getvalue())
+        self.ns["async_get_image"].return_value = SimpleNamespace(content=b"<svg/>")
+        self.assertEqual((await view.get(req, cap["id"]))["status"], 415)
+        async def changed(*args):
+            self.hass.states.values["image.car"].state = "2026-01-01T10:01:00+00:00"
+            return SimpleNamespace(content=stream.getvalue())
+        self.ns["async_get_image"].side_effect = changed
+        self.assertEqual((await view.get(req, cap["id"]))["status"], 409)
+
+    async def test_location_history_requires_opt_in_and_rechecks_after_query(self):
+        self.entry.options["vehicles"] = [{"id": "car", "label": "Car", "card_profile": True,
+            "history_enabled": True, "card_slots": {"location": "device_tracker.car"}, "sources": {}}]
+        self.hass.states.values["device_tracker.car"] = state("device_tracker.car", "home")
+        self.hass.config.components = {"recorder"}
+        points = [state("device_tracker.car", "home", latitude=50, longitude=10) for _ in range(310)]
+        for index, point in enumerate(points):
+            point.last_updated -= timedelta(seconds=310-index)
+        self.hass.recorder = SimpleNamespace(async_add_executor_job=AsyncMock(
+            return_value={"device_tracker.car": points}))
+        token, _ = await self.pair()
+        snapshot, _ = self.ns["build_snapshot"](self.hass, self.entry)
+        cap = next(cap for cap in snapshot["capabilities"] if cap["kind"] == "vehicle.location")
+        req = request(token=token, query={"revision": snapshot["revision"]})
+        view = self.ns["VehicleHistoryView"](self.hass)
+        self.assertEqual((await view.get(request(), cap["id"]))["status"], 401)
+        response = await view.get(req, cap["id"])
+        self.assertEqual(len(response["payload"]["samples"]), 300)
+        self.assertEqual(response["payload"]["samples"][0]["observedAt"], points[0].last_updated.isoformat())
+        self.assertEqual(response["payload"]["samples"][-1]["observedAt"], points[-1].last_updated.isoformat())
+        async def revoke(*args):
+            self.entry.options["vehicles"][0]["history_enabled"] = False
+            return {"device_tracker.car": points}
+        self.hass.recorder.async_add_executor_job.side_effect = revoke
+        self.assertEqual((await view.get(req, cap["id"]))["status"], 409)
+
+    async def test_number_and_select_dispatch_rechecks_live_metadata(self):
+        self.entry.options.update({
+            "vehicles": [{"id": "car", "label": "Car", "card_profile": True, "sources": {},
+                "card_slots": {"charge_target": "number.target", "charge_mode_select": "select.mode"}}],
+            "controls": {"set_value": ["number.target"], "select_option": ["select.mode"]},
+        })
+        self.hass.states.values["number.target"] = state("number.target", "80", min=20, max=100, step=5)
+        self.hass.states.values["select.mode"] = state("select.mode", "manual", options=["manual", "timer"])
+        token, _ = await self.pair()
+        snapshot, _ = self.ns["build_snapshot"](self.hass, self.entry)
+        caps = {cap["attributes"].get("cardSlot"): cap for cap in snapshot["capabilities"]}
+        body = {"capabilityId": caps["charge_target"]["id"], "action": "set_value",
+                "parameters": {"value": 80}, "expectedRevision": snapshot["revision"]}
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 200)
+        self.hass.services.async_call.assert_awaited_with("number", "set_value",
+            {"entity_id": "number.target", "value": 80}, blocking=True)
+        self.hass.states.values["number.target"].attributes["max"] = 70
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 400)
+        body.update(capabilityId=caps["charge_mode_select"]["id"], action="select_option", parameters={"option": "timer"})
+        self.hass.states.values["select.mode"].attributes["options"] = ["manual"]
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 400)
+        self.entry.options["controls"].pop("select_option")
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 409)
+
+    async def test_native_commands_require_mapping_opt_in_device_and_live_schema(self):
+        self.entry.options["vehicles"] = [{
+            "id": "car", "label": "Car", "card_profile": True, "sources": {},
+            "card_slots": {"lock": "lock.car"}, "native_anchor": "lock.car",
+            "native_actions": ["start_charger", "start_climate_control_glass_seats", "refresh_cloud_data"],
+            "native_cloud_refresh": False,
+        }]
+        self.hass.states.values["lock.car"] = state("lock.car", "locked")
+        self.hass.entities["lock.car"] = SimpleNamespace(platform="audiconnect", device_id="device-private",
+                                                          config_entry_id="entry-private", area_id=None)
+        self.hass.devices["device-private"] = SimpleNamespace(config_entries={"entry-private"}, area_id=None)
+        self.hass.config_entries.async_get_entry = lambda entry_id: SimpleNamespace(domain="audiconnect")
+        schemas = {
+            "execute_vehicle_action": SimpleNamespace(schema=vol.Schema({
+                vol.Required("device_id"): str, vol.Required("action"): vol.In(["start_charger"])})),
+            "start_climate_control": SimpleNamespace(schema=vol.Schema({
+                vol.Required("device_id"): str, vol.Required("temp_c"): 21,
+                vol.Required("glass_heating"): True, vol.Required("seat_fl"): True,
+                vol.Required("seat_fr"): True, vol.Required("seat_rl"): True, vol.Required("seat_rr"): True})),
+            "refresh_cloud_data": SimpleNamespace(schema=vol.Schema({})),
+        }
+        self.hass.services.async_services_for_domain = lambda domain: schemas
+        token, _ = await self.pair()
+        snapshot, _ = self.ns["build_snapshot"](self.hass, self.entry)
+        cap = next(cap for cap in snapshot["capabilities"] if cap["attributes"].get("cardSlot") == "commands")
+        self.assertEqual({item["action"] for item in cap["controls"]},
+                         {"start_charger", "start_climate_control_glass_seats"})
+        self.assertNotIn("device-private", json.dumps(snapshot))
+        body = {"capabilityId": cap["id"], "action": "start_climate_control_glass_seats",
+                "parameters": {}, "expectedRevision": snapshot["revision"]}
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 200)
+        self.hass.services.async_call.assert_awaited_with("audiconnect", "start_climate_control", {
+            "device_id": "device-private", "temp_c": 21, "glass_heating": True,
+            "seat_fl": True, "seat_fr": True, "seat_rl": True, "seat_rr": True}, blocking=True)
+        body["parameters"] = {"temp_c": 30}
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 400)
+        body.update(action="start_charger", parameters={})
+        schemas["execute_vehicle_action"].schema = vol.Schema({vol.Required("vin"): str})
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 400)
+        schemas["execute_vehicle_action"].schema = vol.Schema({vol.Required("device_id"): str,
+                                                                vol.Required("action"): str})
+        self.hass.services.async_call.side_effect = RuntimeError("native rejection")
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 503)
+        self.hass.services.async_call.side_effect = None
+        self.entry.options["vehicles"][0]["native_cloud_refresh"] = True
+        snapshot, _ = self.ns["build_snapshot"](self.hass, self.entry)
+        cap = next(cap for cap in snapshot["capabilities"] if cap["attributes"].get("cardSlot") == "commands")
+        body.update(capabilityId=cap["id"], action="refresh_cloud_data", expectedRevision=snapshot["revision"])
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 200)
+        self.hass.services.async_call.assert_awaited_with("audiconnect", "refresh_cloud_data", {}, blocking=True)
+        self.hass.entities["lock.car"].device_id = "other"
+        self.assertEqual((await self.action_view.post(request(body, token)))["status"], 409)
 
     async def test_vehicle_image_read_authorization_revision_and_media(self):
         with TemporaryDirectory() as temp:

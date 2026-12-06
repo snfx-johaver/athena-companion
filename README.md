@@ -37,6 +37,9 @@ Add additional paths in swipe order (at most eight pictures total). Remember
 that Home Assistant's own `/local` route may publicly serve files in `www`;
 do not store sensitive pictures there. Vehicle commands stay disabled until
 you select the exact mapped sources and actions in **Device controls**.
+Alternatively, explicitly select a Home Assistant image entity for a dynamic
+first picture. Enable and map the detailed vehicle card separately; location
+history requires its own opt-in. These options do not enable any controls.
 
 See the [integration guide](custom_components/athena_companion/README.md) for
 configuration, target verification, connection/API details and rollback.

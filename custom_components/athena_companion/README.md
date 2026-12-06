@@ -45,7 +45,8 @@ Versioned HTTP endpoints under `/api/athena_companion/v1`:
 All responses are JSON and marked `no-store`. No HA bearer credential is issued.
 Capabilities and area/vehicle identifiers are opaque HMAC IDs. Source entity IDs,
 entity-picture URLs, alarm codes and credentials are not projected.
-Pairing is limited to five attempts/minute and controls to 30 actions/minute.
+Pairing is limited to five attempts/minute, controls to 30 actions/minute, and
+history reads to 10 requests/minute.
 
 ## Exposure and controls
 
@@ -80,8 +81,9 @@ sources, unsupported features or absent native services block execution.
 Capabilities are re-resolved for every action and exposure revisions must match.
 Pairing is checked again after reading an action request body.
 
-The new command contract is parameterless: every descriptor is
-`{action, parameters: {}}`, and every request must send `parameters: {}`.
+The existing device commands are parameterless. Detailed vehicle-card number
+and select sources additionally expose bounded `set_value` and `select_option`
+descriptors only when each source and action is explicitly enabled.
 
 | Kind | Eligible source domain | Semantic actions |
 | --- | --- | --- |
@@ -91,6 +93,9 @@ The new command contract is parameterless: every descriptor is
 | `vehicle.charging` | `switch` | `turn_on`, `turn_off` |
 | `vehicle.climate` | `switch`, `climate` | `turn_on`, `turn_off` |
 | `vehicle.command` | `button` | `press` |
+| `vehicle.number` | `number` | `set_value` |
+| `vehicle.select` | `select` | `select_option` |
+| `vehicle.switch` | `switch` | `turn_on`, `turn_off` |
 
 Alarm arm modes require the matching native supported-feature bit. Disarm is
 available only when `code_format` explicitly reports no code; arm actions require
@@ -108,6 +113,45 @@ other command names map to the same-named service on the selected domain.
 No generic service proxy, raw entity target, arbitrary parameters, camera stream,
 planner or agent execution path is exposed. A named vehicle button is an explicit
 command; informational vehicle groups do not become commands.
+
+Number limits and step and select choices are read from the live entity; actions
+are rejected if those values change or the requested value is not permitted.
+Mapping a window-heating setting switch does not enable the separate
+window-heating operation, and mapping climate, charging or heating sources does
+not itself authorize provider-specific service commands.
+
+## Detailed vehicle card
+
+Select **Configure detailed vehicle card** when saving a vehicle, then explicitly
+enable the profile and map each reading, lock, switch, number, select, tracker or
+button. Each field is optional. Profile mappings are distinct from the existing
+general vehicle mappings and do not change existing selections. Choose
+**Device controls** separately to allow the exact mapped sources and actions.
+The flash-lights and vehicle-refresh fields are buttons, not switches.
+
+For the listed native Audi actions, explicitly select a mapped, available Audi
+source associated with the desired device and select each action independently.
+Companion checks the registered service and its live schema and sends only fixed,
+allowlisted parameters. A separate **Allow refresh of all Audi accounts** option
+authorizes the integration-wide cloud refresh, not a vehicle-only refresh.
+Neither action nor cloud permission is enabled by default. Per-vehicle feature
+introspection is not available for these services: Home Assistant may reject an
+unsupported request, and service acceptance does not confirm a physical effect.
+
+Profile capabilities use `attributes.cardProfile: "vehicle_card_v1"` and the
+configured semantic `cardSlot`; neither entity IDs nor service targets are
+published. The vehicle location field may separately enable **Share recorded
+location history**. This reveals up to 12 hours of recorded coordinates to paired
+ATHENA and requires Home Assistant recorder to be running and to record the
+selected tracker. Recording history may be incomplete due to retention or
+configuration; an empty history is not replaced with the current position.
+
+`GET /api/athena_companion/v1/vehicle-history/{capability_id}?revision=...`
+requires the paired credential and current snapshot revision. The response is
+`{version, capabilityId, revision, from, to, samples, zone}`; timestamps are
+RFC3339, samples contain `{observedAt, latitude, longitude}`, and at most 300
+are returned in chronological order. Excluded recording or unavailable recorder
+returns an error. Permission and exposure are rechecked after the recorder read.
 
 Energy sources are explicitly assigned measured roles. Only W/kW/MW and battery
 state-of-charge % are accepted; optional dotted attribute paths and unit overrides
@@ -135,6 +179,16 @@ Smoke/water/motion binary detection states are forwarded literally (on/off).
 Alarm disarmed never means the property is secure.
 
 ## Vehicle pictures
+
+Optionally select a Home Assistant `image` entity under **Dynamic vehicle image
+entity**. Its native image-entity API supplies the first picture; static pictures
+follow it. The selected entity is never exposed by ID or URL and the client
+cannot choose URLs. The entity's timestamp is used as the image `observedAt`;
+missing, restored or invalid timestamps make it unavailable. A changed image
+state during retrieval returns a conflict. State timestamps indicate HA's image
+update, not independent proof that its underlying bytes changed. Native image
+providers control how they obtain images; Companion validates returned bytes as
+a bounded raster before serving them. Static selections remain compatible.
 
 Configure an optional **First vehicle picture** and **Additional vehicle pictures**
 for each vehicle in Configure -> Vehicles (at most eight total).

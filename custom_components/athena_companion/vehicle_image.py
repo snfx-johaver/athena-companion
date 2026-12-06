@@ -74,6 +74,13 @@ def read_vehicle_image(www: Path, picture: str) -> tuple[bytes, str]:
         raise VehicleImageError("image_not_found", "Vehicle image is missing", 404) from err
     except OSError as err:
         raise VehicleImageError("image_unavailable", "Vehicle image cannot be read", 503) from err
+    return validate_image(data)
+
+
+def validate_image(data: bytes) -> tuple[bytes, str]:
+    """Validate bytes obtained from an explicitly selected image source."""
+    if not isinstance(data, bytes):
+        raise VehicleImageError("unsupported_image", "Invalid raster image", 415)
     if len(data) > MAX_IMAGE_BYTES:
         raise VehicleImageError("image_too_large", "Image exceeds 5 MiB", 413)
     try:

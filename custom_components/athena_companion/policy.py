@@ -33,8 +33,19 @@ CONTROL_SERVICES = {
     "input_boolean": {"turn_on": "turn_on", "turn_off": "turn_off"},
     "climate": {"turn_on": "turn_on", "turn_off": "turn_off"},
     "button": {"press": "press"},
+    "number": {"set_value": "set_value"},
+    "select": {"select_option": "select_option"},
 }
 CONTROL_ACTIONS = tuple(dict.fromkeys(action for actions in CONTROL_SERVICES.values() for action in actions))
+
+
+def finite_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def supported_controls(domain: str, attributes: dict[str, Any]) -> list[dict]:
@@ -53,6 +64,17 @@ def supported_controls(domain: str, attributes: dict[str, Any]) -> list[dict]:
         )]
     if domain == "climate":
         actions = [action for action in actions if features & (256 if action == "turn_on" else 128)]
+    if domain == "number":
+        low, high, step = (attributes.get(key) for key in ("min", "max", "step"))
+        if any(not finite_number(v) for v in (low, high, step)) or low > high or step <= 0:
+            return []
+        return [{"action": "set_value", "parameters": {"value": {
+            "type": "number", "min": low, "max": high, "step": step}}}]
+    if domain == "select":
+        options = attributes.get("options")
+        if not isinstance(options, list) or not options or any(not isinstance(item, str) or not item for item in options):
+            return []
+        return [{"action": "select_option", "parameters": {"option": {"type": "string", "options": options}}}]
     return [{"action": action, "parameters": {}} for action in actions]
 
 
@@ -106,6 +128,20 @@ def validate_action(action: str, parameters: dict, allowed: list[dict],
         raise CapabilityError("Unexpected or missing action parameters")
     for key, rule in schema.items():
         value = parameters[key]
+        if rule["type"] == "string":
+            if not isinstance(value, str) or value not in rule["options"]:
+                raise CapabilityError("Action parameter is not an available option")
+            continue
+        if rule["type"] == "number":
+            if not finite_number(value) or not rule["min"] <= value <= rule["max"]:
+                raise CapabilityError("Action parameter outside supported range or step")
+            try:
+                position = (value - rule["min"]) / rule["step"]
+            except OverflowError as err:
+                raise CapabilityError("Action parameter outside supported range or step") from err
+            if not math.isfinite(position) or not math.isclose(position, round(position), rel_tol=0, abs_tol=1e-8):
+                raise CapabilityError("Action parameter outside supported range or step")
+            continue
         values = value if rule["type"] == "array" else [value]
         if rule["type"] == "array":
             if not isinstance(value, list) or len(value) != rule["length"]:

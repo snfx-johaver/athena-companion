@@ -8,8 +8,9 @@ from typing import Any
 
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 
-from .const import CONTROL_ROLES, ENERGY_ROLES, GROUPS, LIGHT_ATTRIBUTES, SECURITY_ROLES, VERSION
+from .const import CARD_SLOTS, CONTROL_ROLES, ENERGY_ROLES, GROUPS, LIGHT_ATTRIBUTES, SECURITY_ROLES, VERSION
 from .policy import action_service, capability_id, controls, energy_value, revision, vehicle_pictures
+from .native_vehicle import NATIVE_ACTIONS, native_payload, resolve_native_device
 
 
 def control_sources(options: dict) -> set[str]:
@@ -22,6 +23,16 @@ def control_sources(options: dict) -> set[str]:
             for role, domains in roles.items():
                 result.update(entity for entity in mapping.get(role, [])
                               if entity.split(".")[0] in domains)
+        if group == "vehicles":
+            for vehicle in options.get("vehicles", []):
+                if vehicle.get("card_profile"):
+                    for slot, entity in vehicle.get("card_slots", {}).items():
+                        if slot in CARD_SLOTS and isinstance(entity, str):
+                            domains, role = CARD_SLOTS[slot]
+                            if slot == "charging" and entity.startswith("switch."):
+                                role = "switch"
+                            if entity.split(".")[0] in domains and entity.split(".")[0] in roles.get(role, []):
+                                result.add(entity)
     return result
 
 
@@ -269,6 +280,31 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
             groups["energy"].append(cap_id)
     for vehicle in options.get("vehicles", []):
         vehicle_id = identifier(f"vehicle:{vehicle['id']}")
+        profile = {"cardProfile": "vehicle_card_v1"} if vehicle.get("card_profile") else {}
+        image_entity = vehicle.get("image_entity")
+        image_offset = 0
+        if isinstance(image_entity, str) and image_entity.startswith("image."):
+            image_offset = 1
+            image_state = hass.states.get(image_entity)
+            image_timestamp = None
+            if image_state and image_state.state not in {None, "unknown", "unavailable"}:
+                try:
+                    image_timestamp = datetime.fromisoformat(image_state.state.replace("Z", "+00:00"))
+                except (ValueError, TypeError):
+                    pass
+            available = bool(image_timestamp and image_timestamp.tzinfo and not image_state.attributes.get("restored"))
+            cap_id = identifier(f"vehicle:{vehicle['id']}:image_entity:{image_entity}")
+            capabilities[cap_id] = {
+                "id": cap_id, "kind": "vehicle.image", "label": f"{vehicle['label']} picture",
+                "available": available, "observedAt": image_timestamp.isoformat() if available else None,
+                "state": None, "unit": None,
+                "attributes": {"role": "image", "stale": not available, "vehicleId": vehicle_id,
+                               "vehicleLabel": vehicle["label"], "pictureIndex": 0, **profile}, "controls": [],
+            }
+            groups["vehicles"].append(cap_id)
+            dispatch[cap_id] = {"entity_id": image_entity, "image_entity": image_entity,
+                                "image_state": image_state.state if available else None,
+                                "controls": [], "available": available}
         for picture_index, picture in enumerate(vehicle_pictures(vehicle)):
             key = f"vehicle:{vehicle['id']}:image"
             if picture != vehicle.get("picture"):
@@ -278,7 +314,8 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
                 "id": cap_id, "kind": "vehicle.image", "label": f"{vehicle['label']} picture",
                 "available": True, "observedAt": None, "state": None, "unit": None,
                 "attributes": {"role": "image", "stale": False, "vehicleId": vehicle_id,
-                               "vehicleLabel": vehicle["label"], "pictureIndex": picture_index}, "controls": [],
+                               "vehicleLabel": vehicle["label"], "pictureIndex": picture_index + image_offset,
+                               **profile}, "controls": [],
             }
             groups["vehicles"].append(cap_id)
             dispatch[cap_id] = {"entity_id": None, "picture": picture, "controls": [], "available": True}
@@ -286,6 +323,46 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
             for entity_id in entity_ids:
                 expose("vehicles", role, entity_id, key=f"vehicle:{vehicle['id']}:{role}:{entity_id}",
                        metadata={"vehicleId": vehicle_id, "vehicleLabel": vehicle["label"]})
+        if profile:
+            for slot, entity_id in vehicle.get("card_slots", {}).items():
+                if slot not in CARD_SLOTS or not isinstance(entity_id, str):
+                    continue
+                domains, role = CARD_SLOTS[slot]
+                if entity_id.split(".")[0] not in domains:
+                    continue
+                if slot == "charging" and entity_id.startswith("switch."):
+                    role = "switch"
+                cap = expose("vehicles", role, entity_id, key=f"vehicle:{vehicle['id']}:card:{slot}:{entity_id}",
+                             metadata={"vehicleId": vehicle_id, "vehicleLabel": vehicle["label"],
+                                       "cardSlot": slot, **profile})
+                cap["label"] = slot.replace("_", " ").title()
+                if slot == "location":
+                    cap["attributes"]["historyEnabled"] = bool(vehicle.get("history_enabled"))
+                    dispatch[cap["id"]]["history_enabled"] = bool(vehicle.get("history_enabled"))
+            selected_actions = [action for action in vehicle.get("native_actions", []) if action != "refresh_cloud_data"]
+            if vehicle.get("native_cloud_refresh"):
+                selected_actions = [*selected_actions, "refresh_cloud_data"]
+            if vehicle.get("native_anchor") or selected_actions:
+                device_id = resolve_native_device(hass, vehicle)
+                commands = {}
+                if device_id:
+                    for action in selected_actions:
+                        if action in NATIVE_ACTIONS and (payload := native_payload(hass, device_id, action)):
+                            commands[action] = payload
+                cap_id = identifier(f"vehicle:{vehicle['id']}:native_commands")
+                descriptors = [{"action": action, "parameters": {}} for action in commands]
+                anchor_state = hass.states.get(vehicle.get("native_anchor")) if device_id else None
+                capabilities[cap_id] = {
+                    "id": cap_id, "kind": "vehicle.command", "label": "Vehicle commands",
+                    "available": bool(device_id), "observedAt": anchor_state.last_updated.isoformat() if anchor_state else None,
+                    "state": None, "unit": None,
+                    "attributes": {"role": "command", "stale": not bool(device_id), "vehicleId": vehicle_id,
+                                   "vehicleLabel": vehicle["label"], "cardSlot": "commands", **profile},
+                    "controls": descriptors,
+                }
+                groups["vehicles"].append(cap_id)
+                dispatch[cap_id] = {"entity_id": vehicle.get("native_anchor"), "available": bool(device_id),
+                                    "controls": descriptors, "native_commands": commands, "native_device_id": device_id}
     for role, entity_ids in options.get("security", {}).items():
         for entity_id in entity_ids:
             pending = [entity_id]
@@ -348,7 +425,7 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
     return {
         "version": 1, "companionVersion": VERSION, "generatedAt": now.isoformat(),
         "revision": revision({**options, "resolved": [
-            [key, value["entity_id"], capabilities[key]["attributes"].get("memberIds", []),
+            [key, value["entity_id"], value.get("native_device_id"), capabilities[key]["attributes"].get("memberIds", []),
              capabilities[key]["attributes"].get("targetIds", [])]
             for key, value in sorted(dispatch.items())
         ]}), "capabilities": list(capabilities.values()),

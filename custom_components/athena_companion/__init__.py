@@ -4,17 +4,22 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
 import logging
+import math
 from pathlib import Path
 import secrets
 from time import monotonic
 
 from aiohttp import web
+from sqlalchemy.exc import SQLAlchemyError
 
 from homeassistant.components.http import HomeAssistantView
+from homeassistant.components.image import async_get_image
+from homeassistant.components.recorder import get_instance as recorder_instance, history, is_entity_recorded
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -23,7 +28,7 @@ from homeassistant.helpers import config_validation as cv
 from .const import BASE_URL, DOMAIN, VERSION
 from .policy import CapabilityError, validate_action
 from .snapshot import build_snapshot
-from .vehicle_image import VehicleImageError, read_vehicle_image
+from .vehicle_image import VehicleImageError, read_vehicle_image, validate_image
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 _LOGGER = logging.getLogger(__name__)
@@ -36,6 +41,7 @@ class CompanionRuntime:
     pair_deadline: float = 0
     pair_attempts: deque = field(default_factory=deque)
     action_attempts: deque = field(default_factory=deque)
+    history_attempts: deque = field(default_factory=deque)
 
     def create_pairing_code(self) -> str:
         code = secrets.token_urlsafe(24)
@@ -139,6 +145,13 @@ class CompanionView(HomeAssistantView):
                 return _error("not_exposed", "Capability is not exposed", 403)
             if not target["available"]:
                 return _error("unavailable", "Selected source is unavailable", 503)
+            if "native_commands" in target:
+                if body["parameters"] != {} or body["action"] not in target["native_commands"]:
+                    raise CapabilityError("This capability does not expose that action or parameters")
+                service, parameters = target["native_commands"][body["action"]]
+                await self.hass.services.async_call("audiconnect", service, parameters, blocking=True)
+                return _response({"version": 1, "success": True, "capabilityId": body["capabilityId"],
+                                  "action": body["action"], "revision": snapshot["revision"]})
             domain, service, parameters = validate_action(
                 body["action"], body["parameters"], target["controls"], (target["entity_id"] or "").split(".")[0])
             if target["entity_id"].split(".")[0] != domain:
@@ -209,23 +222,89 @@ class VehicleImageView(CompanionView):
         if expected != snapshot["revision"]:
             return _error("revision_conflict", "Refresh capabilities before reading images", 409)
         target = dispatch.get(capability_id)
-        if target is None or "picture" not in target or capability_id not in snapshot["groups"]["vehicles"]:
+        if target is None or not ({"picture", "image_entity"} & target.keys()) or capability_id not in snapshot["groups"]["vehicles"]:
             return _error("not_exposed", "Vehicle image is not exposed", 403)
+        if not target["available"]:
+            return _error("unavailable", "Selected image is unavailable", 503)
         try:
-            data, media = await self.hass.async_add_executor_job(
-                read_vehicle_image, Path(self.hass.config.path("www")), target["picture"])
+            if "image_entity" in target:
+                image = await async_get_image(self.hass, target["image_entity"])
+                data, media = await self.hass.async_add_executor_job(validate_image, image.content)
+            else:
+                data, media = await self.hass.async_add_executor_job(
+                    read_vehicle_image, Path(self.hass.config.path("www")), target["picture"])
         except VehicleImageError as err:
             return _error(err.code, str(err), err.status)
+        except (HomeAssistantError, TimeoutError):
+            _LOGGER.warning("ATHENA Companion image retrieval failed", exc_info=True)
+            return _error("image_unavailable", "Selected image cannot be read", 503)
         if self.runtime() is not runtime or not self.authorized(request, runtime):
             return _error("unauthorized", "Companion connection changed", 401)
         current, current_dispatch = build_snapshot(self.hass, runtime.entry)
         if current["revision"] != expected:
             return _error("revision_conflict", "Refresh capabilities before reading images", 409)
         if current_dispatch.get(capability_id) != target:
-            return _error("not_exposed", "Vehicle image is no longer exposed", 403)
+            return _error("revision_conflict", "Vehicle image changed during reading", 409)
         return web.Response(body=data, content_type=media, headers={
             "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
         })
+
+
+class VehicleHistoryView(CompanionView):
+    def __init__(self, hass: HomeAssistant) -> None:
+        super().__init__(hass, "vehicle-history")
+        self.url = f"{BASE_URL}/vehicle-history/{{capability_id}}"
+
+    async def get(self, request: web.Request, capability_id: str) -> web.Response:
+        runtime = self.runtime()
+        if runtime is None:
+            return _error("not_configured", "Companion is not configured", 503)
+        if not self.authorized(request, runtime):
+            return _error("unauthorized", "Invalid Companion credential", 401)
+        if _limited(runtime.history_attempts, 10):
+            return _error("rate_limited", "Too many history requests", 429)
+        expected = request.query.get("revision")
+        snapshot, dispatch = build_snapshot(self.hass, runtime.entry)
+        if expected != snapshot["revision"]:
+            return _error("revision_conflict", "Refresh capabilities before reading history", 409)
+        target = dispatch.get(capability_id)
+        if not target or not target.get("history_enabled") or capability_id not in snapshot["groups"]["vehicles"]:
+            return _error("not_exposed", "Vehicle location history is not exposed", 403)
+        if not target["available"]:
+            return _error("unavailable", "Selected location is unavailable", 503)
+        if "recorder" not in self.hass.config.components:
+            return _error("history_unavailable", "Home Assistant recorder is unavailable", 503)
+        if not is_entity_recorded(self.hass, target["entity_id"]):
+            return _error("history_unavailable", "Selected location is excluded from recording", 503)
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(hours=12)
+        try:
+            result = await recorder_instance(self.hass).async_add_executor_job(
+                history.get_significant_states, self.hass, start, end, [target["entity_id"]],
+                None, False, False, False, False)
+        except (HomeAssistantError, SQLAlchemyError):
+            _LOGGER.warning("ATHENA Companion history retrieval failed", exc_info=True)
+            return _error("history_unavailable", "Home Assistant history is unavailable", 503)
+        if self.runtime() is not runtime or not self.authorized(request, runtime):
+            return _error("unauthorized", "Companion connection changed", 401)
+        current, current_dispatch = build_snapshot(self.hass, runtime.entry)
+        if current["revision"] != expected or current_dispatch.get(capability_id) != target:
+            return _error("revision_conflict", "Refresh capabilities before reading history", 409)
+        samples = []
+        for item in result.get(target["entity_id"], []):
+            lat, lon = item.attributes.get("latitude"), item.attributes.get("longitude")
+            if (isinstance(lat, bool) or isinstance(lon, bool) or not isinstance(lat, (int, float))
+                    or not isinstance(lon, (int, float)) or not math.isfinite(lat) or not math.isfinite(lon)
+                    or not -90 <= lat <= 90 or not -180 <= lon <= 180):
+                continue
+            samples.append({"observedAt": item.last_updated.isoformat(), "latitude": lat, "longitude": lon})
+        samples.sort(key=lambda item: item["observedAt"])
+        if len(samples) > 300:
+            samples = [samples[round(index * (len(samples) - 1) / 299)] for index in range(300)]
+        state = self.hass.states.get(target["entity_id"])
+        zone = state.state if state and state.state not in {"not_home", "unknown", "unavailable"} else None
+        return _response({"version": 1, "capabilityId": capability_id, "revision": expected,
+                          "from": start.isoformat(), "to": end.isoformat(), "samples": samples, "zone": zone})
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
@@ -233,6 +312,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     for resource in ("pair", "snapshot", "actions"):
         hass.http.register_view(CompanionView(hass, resource))
     hass.http.register_view(VehicleImageView(hass))
+    hass.http.register_view(VehicleHistoryView(hass))
     return True
 
 
