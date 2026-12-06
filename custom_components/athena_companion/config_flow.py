@@ -11,9 +11,10 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .const import DOMAIN, ENERGY_ROLES, HOME_DOMAINS, SECURITY_ROLES, VEHICLE_ROLES
+from .const import CARD_SLOTS, DOMAIN, ENERGY_ROLES, HOME_DOMAINS, SECURITY_ROLES, VEHICLE_ROLES
 from .policy import CONTROL_ACTIONS, CapabilityError, action_service, supported_controls, validate_energy, vehicle_pictures
 from .snapshot import control_sources
+from .native_vehicle import NATIVE_ACTIONS, resolve_native_device
 from .vehicle_image import VehicleImageError, read_vehicle_image
 
 
@@ -43,6 +44,8 @@ class CompanionOptionsFlow(config_entries.OptionsFlow):
         self._pair_code = None
         self._lights = None
         self._energy = None
+        self._card_vehicles = None
+        self._card_vehicle = None
 
     def _save(self, group: str, values):
         options = dict(self.config_entry.options)
@@ -215,6 +218,7 @@ class CompanionOptionsFlow(config_entries.OptionsFlow):
             user_input = dict(user_input)
             picture = user_input.get("picture", current.get("picture", ""))
             pictures = user_input.get("pictures", current.get("pictures", []))
+            image_entity = user_input.get("image_entity")
             if not user_input.get("remove", False):
                 try:
                     for path in vehicle_pictures({"picture": picture, "pictures": pictures}):
@@ -222,31 +226,95 @@ class CompanionOptionsFlow(config_entries.OptionsFlow):
                             read_vehicle_image, Path(self.hass.config.path("www")), path)
                 except (VehicleImageError, CapabilityError):
                     errors["picture"] = "invalid_vehicle_image"
+                if image_entity and (not isinstance(image_entity, str) or not image_entity.startswith("image.")
+                                     or not self.hass.states.get(image_entity)):
+                    errors["image_entity"] = "invalid_image_entity"
             if errors:
-                current = {**current, "label": user_input.get("label", ""), "picture": picture, "pictures": pictures,
+                current = {**current, "label": user_input.get("label", ""), "image_entity": image_entity,
+                           "picture": picture, "pictures": pictures,
                            "sources": {**current.get("sources", {}), **{
                                key: value for key, value in user_input.items() if key in VEHICLE_ROLES}}}
             else:
                 vehicles = [vehicle for vehicle in vehicles if vehicle["id"] != self._vehicle_id]
                 if not user_input.pop("remove", False):
+                    configure_card = user_input.pop("configure_card", False)
                     picture = user_input.pop("picture", current.get("picture", ""))
                     pictures = user_input.pop("pictures", current.get("pictures", []))
-                    vehicles.append({
+                    image_entity = user_input.pop("image_entity", None)
+                    vehicle = {
                         **current, "id": current.get("id", secrets.token_hex(8)),
                         "label": user_input.pop("label"), "picture": picture, "pictures": pictures,
+                        "image_entity": image_entity,
                         "sources": {**current.get("sources", {}), **user_input},
-                    })
+                    }
+                    if configure_card:
+                        self._card_vehicles, self._card_vehicle = vehicles, vehicle
+                        return await self.async_step_vehicle_card()
+                    vehicles.append(vehicle)
                 return self._save("vehicles", vehicles)
         schema = {vol.Required("label", default=current.get("label", "")): str}
+        schema[vol.Optional("image_entity", **({"default": current["image_entity"]} if current.get("image_entity") else {}))] = _entities(["image"], False)
         schema[vol.Optional("picture", default=current.get("picture", ""))] = str
         schema[vol.Optional("pictures", default=current.get("pictures", []))] = selector.TextSelector(
             selector.TextSelectorConfig(multiple=True))
+        schema[vol.Optional("configure_card", default=False)] = bool
         schema.update({
             vol.Optional(role, default=current.get("sources", {}).get(role, [])): _entities(domains)
             for role, domains in VEHICLE_ROLES.items()
         })
         schema[vol.Required("remove", default=False)] = bool
         return self.async_show_form(step_id="vehicle", data_schema=vol.Schema(schema), errors=errors)
+
+    async def async_step_vehicle_card(self, user_input=None):
+        if self._card_vehicle is None or self._card_vehicles is None:
+            return await self.async_step_vehicles()
+        current = self._card_vehicle
+        errors = {}
+        if user_input is not None:
+            slots = {key: value for key, value in user_input.items() if key in CARD_SLOTS}
+            actions = user_input.get("native_actions", [])
+            anchor = user_input.get("native_anchor")
+            native_vehicle = {**current, "card_slots": slots, "native_anchor": anchor}
+            if any(not isinstance(entity, str) or entity.split(".")[0] not in CARD_SLOTS[slot][0]
+                   or self.hass.states.get(entity) is None for slot, entity in slots.items()):
+                errors["base"] = "invalid_card_sources"
+            elif (not isinstance(actions, list) or any(action not in NATIVE_ACTIONS or action == "refresh_cloud_data"
+                                                      for action in actions)):
+                errors["base"] = "invalid_native_vehicle"
+            else:
+                grants = bool(set(actions) - set(current.get("native_actions", []))
+                              or (user_input.get("native_cloud_refresh") and not current.get("native_cloud_refresh"))
+                              or (anchor != current.get("native_anchor") and (actions or user_input.get("native_cloud_refresh")))
+                              or (user_input.get("card_profile") and not current.get("card_profile")
+                                  and (actions or user_input.get("native_cloud_refresh"))))
+                if grants and not resolve_native_device(self.hass, native_vehicle):
+                    return self.async_show_form(step_id="vehicle_card", data_schema=self._card_schema(current),
+                                                errors={"base": "invalid_native_vehicle"})
+                updated = {**current, "card_profile": user_input.get("card_profile", False),
+                           "history_enabled": user_input.get("history_enabled", False),
+                           "card_slots": slots, "native_anchor": anchor,
+                           "native_actions": list(dict.fromkeys(actions)),
+                           "native_cloud_refresh": user_input.get("native_cloud_refresh", False)}
+                return self._save("vehicles", [*self._card_vehicles, updated])
+        return self.async_show_form(step_id="vehicle_card", data_schema=self._card_schema(current), errors=errors)
+
+    def _card_schema(self, current):
+        schema = {
+            vol.Required("card_profile", default=current.get("card_profile", False)): bool,
+            vol.Required("history_enabled", default=current.get("history_enabled", False)): bool,
+            vol.Optional("native_anchor", **({"default": current["native_anchor"]} if current.get("native_anchor") else {})):
+                _entities(["sensor", "binary_sensor", "button", "switch", "number", "select", "lock",
+                           "climate", "device_tracker"], False),
+            vol.Optional("native_actions", default=current.get("native_actions", [])):
+                selector.SelectSelector(selector.SelectSelectorConfig(
+                    options=[action for action in NATIVE_ACTIONS if action != "refresh_cloud_data"],
+                    multiple=True, translation_key="native_actions")),
+            vol.Required("native_cloud_refresh", default=current.get("native_cloud_refresh", False)): bool,
+        }
+        for slot, (domains, _) in CARD_SLOTS.items():
+            saved = current.get("card_slots", {}).get(slot)
+            schema[vol.Optional(slot, **({"default": saved} if saved else {}))] = _entities(domains, False)
+        return vol.Schema(schema)
 
     async def async_step_pair(self, user_input=None):
         runtime = self.hass.data.get(DOMAIN, {}).get(self.config_entry.entry_id)
