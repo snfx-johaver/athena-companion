@@ -281,7 +281,7 @@ class VehicleHistoryView(CompanionView):
         try:
             result = await recorder_instance(self.hass).async_add_executor_job(
                 history.get_significant_states, self.hass, start, end, [target["entity_id"]],
-                None, False, False, False, False)
+                None, True, False, False, False)
         except (HomeAssistantError, SQLAlchemyError):
             _LOGGER.warning("ATHENA Companion history retrieval failed", exc_info=True)
             return _error("history_unavailable", "Home Assistant history is unavailable", 503)
@@ -290,15 +290,31 @@ class VehicleHistoryView(CompanionView):
         current, current_dispatch = build_snapshot(self.hass, runtime.entry)
         if current["revision"] != expected or current_dispatch.get(capability_id) != target:
             return _error("revision_conflict", "Refresh capabilities before reading history", 409)
-        samples = []
+        events = []
         for item in result.get(target["entity_id"], []):
+            timestamp = item.last_updated
+            if not isinstance(timestamp, datetime) or timestamp.tzinfo is None or timestamp.utcoffset() is None:
+                continue
+            timestamp = timestamp.astimezone(timezone.utc)
+            if timestamp <= end:
+                events.append((timestamp, item))
+        events.sort(key=lambda event: event[0])
+        before = [event for event in events if event[0] < start]
+        events = [event for event in events if event[0] >= start]
+        if before and (not events or events[0][0] > start):
+            events.insert(0, (start, before[-1][1]))
+        samples = []
+        for timestamp, item in events:
+            if item.state in {"unknown", "unavailable"} or item.attributes.get("restored"):
+                continue
             lat, lon = item.attributes.get("latitude"), item.attributes.get("longitude")
             if (isinstance(lat, bool) or isinstance(lon, bool) or not isinstance(lat, (int, float))
-                    or not isinstance(lon, (int, float)) or not math.isfinite(lat) or not math.isfinite(lon)
-                    or not -90 <= lat <= 90 or not -180 <= lon <= 180):
+                    or not isinstance(lon, (int, float)) or not -90 <= lat <= 90 or not -180 <= lon <= 180
+                    or not math.isfinite(lat) or not math.isfinite(lon)):
                 continue
-            samples.append({"observedAt": item.last_updated.isoformat(), "latitude": lat, "longitude": lon})
-        samples.sort(key=lambda item: item["observedAt"])
+            samples.append({"observedAt": timestamp.isoformat(), "latitude": lat, "longitude": lon})
+        if not samples:
+            return _error("history_unavailable", "No recorded location history is available", 503)
         if len(samples) > 300:
             samples = [samples[round(index * (len(samples) - 1) / 299)] for index in range(300)]
         state = self.hass.states.get(target["entity_id"])

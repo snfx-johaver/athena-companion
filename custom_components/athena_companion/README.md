@@ -145,6 +145,10 @@ location history**. This reveals up to 12 hours of recorded coordinates to paire
 ATHENA and requires Home Assistant recorder to be running and to record the
 selected tracker. Recording history may be incomplete due to retention or
 configuration; an empty history is not replaced with the current position.
+The recorder's last state at the start of the window is included when available;
+an earlier recorded timestamp is represented at the window start. If no usable
+recorded positions exist, the history endpoint reports unavailable rather than
+substituting current location. Sparse retained samples do not prove complete coverage.
 
 `GET /api/athena_companion/v1/vehicle-history/{capability_id}?revision=...`
 requires the paired credential and current snapshot revision. The response is

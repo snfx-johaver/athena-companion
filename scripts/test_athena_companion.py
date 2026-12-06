@@ -1058,6 +1058,63 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.ns["async_get_image"].side_effect = changed
         self.assertEqual((await view.get(req, cap["id"]))["status"], 409)
 
+    async def test_door_transition_updates_dynamic_image_without_changing_identity(self):
+        self.entry.options["vehicles"] = [{"id": "car", "label": "Car", "card_profile": True,
+            "image_entity": "image.car", "sources": {}}]
+        self.hass.states.values["image.car"] = state("image.car", "2026-01-01T10:00:00+00:00")
+        self.hass.states.values["binary_sensor.door"] = state("binary_sensor.door", "off")
+        pictures = {}
+        for door, color in (("off", "blue"), ("on", "red")):
+            stream = BytesIO()
+            Image.new("RGB", (2, 2), color).save(stream, format="PNG")
+            pictures[door] = stream.getvalue()
+        async def native_image(*args):
+            return SimpleNamespace(content=pictures[self.hass.states.values["binary_sensor.door"].state])
+        self.ns["async_get_image"].side_effect = native_image
+        token, _ = await self.pair()
+        view = self.ns["VehicleImageView"](self.hass)
+        first = (await self.snapshot_view.get(request(token=token)))["payload"]
+        first_cap = next(cap for cap in first["capabilities"] if cap["kind"] == "vehicle.image")
+        response = await view.get(request(token=token, query={"revision": first["revision"]}), first_cap["id"])
+        self.assertEqual(response["body"], pictures["off"])
+        self.hass.states.values["binary_sensor.door"].state = "on"
+        self.hass.states.values["image.car"].state = "2026-01-01T10:01:00+00:00"
+        second = (await self.snapshot_view.get(request(token=token)))["payload"]
+        second_cap = next(cap for cap in second["capabilities"] if cap["kind"] == "vehicle.image")
+        self.assertEqual(first["revision"], second["revision"])
+        self.assertEqual(first_cap["id"], second_cap["id"])
+        self.assertEqual(first_cap["attributes"]["pictureIndex"], second_cap["attributes"]["pictureIndex"])
+        self.assertNotEqual(first_cap["observedAt"], second_cap["observedAt"])
+        response = await view.get(request(token=token, query={"revision": second["revision"]}), second_cap["id"])
+        self.assertEqual(response["body"], pictures["on"])
+
+    async def test_history_includes_recorded_stationary_position_at_window_start(self):
+        self.entry.options["vehicles"] = [{"id": "car", "label": "Car", "card_profile": True,
+            "history_enabled": True, "card_slots": {"location": "device_tracker.car"}, "sources": {}}]
+        self.hass.states.values["device_tracker.car"] = state("device_tracker.car", "home", latitude=20, longitude=30)
+        self.hass.config.components = {"recorder"}
+        old = state("device_tracker.car", "home", latitude=50, longitude=10)
+        old.last_updated = datetime.now(timezone.utc) - timedelta(days=2)
+        future = state("device_tracker.car", "home", latitude=70, longitude=20)
+        future.last_updated = datetime.now(timezone.utc) + timedelta(days=1)
+        naive = state("device_tracker.car", "home", latitude=60, longitude=15)
+        naive.last_updated = datetime.now().replace(tzinfo=None)
+        recorder = AsyncMock(return_value={"device_tracker.car": [old, future, naive]})
+        self.hass.recorder = SimpleNamespace(async_add_executor_job=recorder)
+        token, _ = await self.pair()
+        snapshot, _ = self.ns["build_snapshot"](self.hass, self.entry)
+        cap = next(cap for cap in snapshot["capabilities"] if cap["kind"] == "vehicle.location")
+        req = request(token=token, query={"revision": snapshot["revision"]})
+        response = await self.ns["VehicleHistoryView"](self.hass).get(req, cap["id"])
+        self.assertEqual(response["status"], 200)
+        payload = response["payload"]
+        self.assertEqual(payload["samples"], [{"observedAt": payload["from"], "latitude": 50, "longitude": 10}])
+        self.assertEqual(recorder.call_args.args[5:10], (None, True, False, False, False))
+        old.state = "unavailable"
+        self.assertEqual((await self.ns["VehicleHistoryView"](self.hass).get(req, cap["id"]))["status"], 503)
+        recorder.return_value = {}
+        self.assertEqual((await self.ns["VehicleHistoryView"](self.hass).get(req, cap["id"]))["status"], 503)
+
     async def test_location_history_requires_opt_in_and_rechecks_after_query(self):
         self.entry.options["vehicles"] = [{"id": "car", "label": "Car", "card_profile": True,
             "history_enabled": True, "card_slots": {"location": "device_tracker.car"}, "sources": {}}]
