@@ -27,7 +27,7 @@ def control_sources(options: dict) -> set[str]:
             for vehicle in options.get("vehicles", []):
                 if vehicle.get("card_profile"):
                     for slot, entity in vehicle.get("card_slots", {}).items():
-                        if slot in CARD_SLOTS and isinstance(entity, str):
+                        if slot in CARD_SLOTS and slot != "climate_entity" and isinstance(entity, str):
                             domains, role = CARD_SLOTS[slot]
                             if slot == "charging" and entity.startswith("switch."):
                                 role = "switch"
@@ -170,7 +170,7 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
         return capability_id(secret, key)
 
     def expose(group: str, role: str, entity_id: str, *, key: str | None = None,
-               metadata: dict | None = None, allow_control: bool = False) -> dict:
+               metadata: dict | None = None, allow_control: bool = False, read_only: bool = False) -> dict:
         kind = f"{'vehicle' if group == 'vehicles' else 'light' if group == 'lights' else group}.{role}"
         cap_id = identifier(key or f"{kind}:{entity_id}")
         state = hass.states.get(entity_id)
@@ -212,7 +212,7 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
             if entity_id in sources and entity_id in selected_control_sources
             and domain in CONTROL_ROLES.get(group, {}).get(role, [])
         ]
-        descriptor = controls(domain, attrs, bool(available and (allow_control or selected_actions)), selected_actions)
+        descriptor = controls(domain, attrs, bool(not read_only and available and (allow_control or selected_actions)), selected_actions)
         descriptor = [item for item in descriptor
                       if hass.services.has_service(*action_service(item["action"], domain))]
         area_id = light_area(hass, entity_id) if group == "lights" else area_for(hass, entity_id)
@@ -334,7 +334,7 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
                     role = "switch"
                 cap = expose("vehicles", role, entity_id, key=f"vehicle:{vehicle['id']}:card:{slot}:{entity_id}",
                              metadata={"vehicleId": vehicle_id, "vehicleLabel": vehicle["label"],
-                                       "cardSlot": slot, **profile})
+                                       "cardSlot": slot, **profile}, read_only=slot == "climate_entity")
                 cap["label"] = slot.replace("_", " ").title()
                 if slot == "location":
                     cap["attributes"]["historyEnabled"] = bool(vehicle.get("history_enabled"))

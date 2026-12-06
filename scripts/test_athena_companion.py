@@ -105,6 +105,24 @@ def snapshot_namespace():
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_profile_climate_entity_is_explicit_and_never_inherits_controls(self):
+        options = {"vehicles": [{"id": "car", "label": "Car", "card_profile": True,
+            "sources": {"climate": ["climate.car"]}, "card_slots": {"climate_entity": "climate.car"}}],
+            "controls": {"turn_on": ["climate.car"]}}
+        hass, entry = make_hass(options, {"climate.car": state("climate.car", "off", supported_features=256)})
+        snapshot, dispatch = snapshot_namespace()["build_snapshot"](hass, entry)
+        profile = next(cap for cap in snapshot["capabilities"] if cap["attributes"].get("cardSlot") == "climate_entity")
+        generic = next(cap for cap in snapshot["capabilities"] if cap["kind"] == "vehicle.climate"
+                       and not cap["attributes"].get("cardSlot"))
+        self.assertEqual(profile["kind"], "vehicle.climate")
+        self.assertEqual(profile["state"], "off")
+        self.assertEqual(profile["controls"], [])
+        self.assertEqual(dispatch[profile["id"]]["controls"], [])
+        self.assertEqual(generic["controls"], [{"action": "turn_on", "parameters": {}}])
+        entry.options["vehicles"][0]["sources"] = {}
+        self.assertEqual(snapshot_namespace()["control_sources"](entry.options), set())
+        self.assertEqual(snapshot_namespace()["build_snapshot"](hass, entry)[0]["capabilities"][0]["controls"], [])
+
     def test_native_action_allowlist_has_only_fixed_reference_commands(self):
         ns = native_namespace()
         names = set(ns["NATIVE_ACTIONS"])
@@ -498,6 +516,11 @@ class OptionsTests(unittest.IsolatedAsyncioTestCase):
         result = await flow.async_step_vehicle_card({"card_profile": True, "charge_target": "number.target"})
         self.assertEqual(result["data"]["vehicles"][0]["card_slots"], {"charge_target": "number.target"})
         result = await flow.async_step_vehicle_card({"card_profile": True, "charge_target": "sensor.other"})
+        self.assertEqual(result["errors"]["base"], "invalid_card_sources")
+        flow.hass.states.values["climate.car"] = state("climate.car", "off")
+        result = await flow.async_step_vehicle_card({"card_profile": True, "climate_entity": "climate.car"})
+        self.assertEqual(result["data"]["vehicles"][0]["card_slots"], {"climate_entity": "climate.car"})
+        result = await flow.async_step_vehicle_card({"card_profile": True, "climate_entity": "number.target"})
         self.assertEqual(result["errors"]["base"], "invalid_card_sources")
 
     async def test_native_permissions_can_be_revoked_while_anchor_is_unavailable(self):

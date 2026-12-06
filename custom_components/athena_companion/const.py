@@ -33,6 +33,7 @@ CARD_SLOTS = {
     "lock": (["lock", "sensor", "binary_sensor"], "lock"),
     "charge_target": (["number"], "number"),
     "charge_mode_select": (["select"], "select"),
+    "climate_entity": (["climate"], "climate"),
     "location": (["device_tracker"], "location"),
     "flash_lights": (["button"], "command"),
     "refresh_vehicle_data": (["button"], "command"),

@@ -128,6 +128,8 @@ button. Each field is optional. Profile mappings are distinct from the existing
 general vehicle mappings and do not change existing selections. Choose
 **Device controls** separately to allow the exact mapped sources and actions.
 The flash-lights and vehicle-refresh fields are buttons, not switches.
+The separately selected **Climatisation entity** card slot is read-only, even
+when the same entity has independently enabled generic climate controls.
 
 For the listed native Audi actions, explicitly select a mapped, available Audi
 source associated with the desired device and select each action independently.
