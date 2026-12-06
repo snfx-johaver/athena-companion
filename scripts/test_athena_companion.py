@@ -688,6 +688,16 @@ class OptionsTests(unittest.IsolatedAsyncioTestCase):
 
 
 class VehicleImageTests(unittest.TestCase):
+    def test_profile_static_picture_keeps_second_slot_without_dynamic_picture(self):
+        options = {"vehicles": [{"id": "car", "label": "Car", "card_profile": True,
+                                 "picture": "/local/car.png", "sources": {}}]}
+        hass, entry = make_hass(options, {})
+        snapshot, _ = snapshot_namespace()["build_snapshot"](hass, entry)
+        self.assertEqual(snapshot["capabilities"][0]["attributes"]["pictureIndex"], 1)
+        entry.options["vehicles"][0]["card_profile"] = False
+        legacy, _ = snapshot_namespace()["build_snapshot"](hass, entry)
+        self.assertEqual(legacy["capabilities"][0]["attributes"]["pictureIndex"], 0)
+
     def test_dynamic_image_is_private_stable_and_tracks_state(self):
         options = {"vehicles": [{"id": "car", "label": "Car", "image_entity": "image.car",
                                  "picture": "/local/car.png", "sources": {}}]}

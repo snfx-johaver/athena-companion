@@ -282,7 +282,7 @@ def build_snapshot(hass, entry) -> tuple[dict, dict]:
         vehicle_id = identifier(f"vehicle:{vehicle['id']}")
         profile = {"cardProfile": "vehicle_card_v1"} if vehicle.get("card_profile") else {}
         image_entity = vehicle.get("image_entity")
-        image_offset = 0
+        image_offset = 1 if profile else 0
         if isinstance(image_entity, str) and image_entity.startswith("image."):
             image_offset = 1
             image_state = hass.states.get(image_entity)

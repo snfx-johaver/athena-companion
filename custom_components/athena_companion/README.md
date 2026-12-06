@@ -182,7 +182,10 @@ Alarm disarmed never means the property is secure.
 
 Optionally select a Home Assistant `image` entity under **Dynamic vehicle image
 entity**. Its native image-entity API supplies the first picture; static pictures
-follow it. The selected entity is never exposed by ID or URL and the client
+follow it. In the detailed card profile, the dynamic picture is always slot 0
+and static pictures start at slot 1, even if the dynamic picture is not selected.
+Legacy vehicles without the profile retain their existing static picture order.
+The selected entity is never exposed by ID or URL and the client
 cannot choose URLs. The entity's timestamp is used as the image `observedAt`;
 missing, restored or invalid timestamps make it unavailable. A changed image
 state during retrieval returns a conflict. State timestamps indicate HA's image
