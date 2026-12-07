@@ -55,6 +55,9 @@ python -m unittest discover -s scripts -p test_athena_companion.py
 
 Tests use Home Assistant boundary doubles and do not require a Home Assistant
 installation. They do not replace real Home Assistant runtime/UI validation.
+GitHub Actions runs build checks on pushes and non-draft pull requests, except
+for documentation-only changes. The test workflow runs only when manually
+dispatched.
 
 ## License
 

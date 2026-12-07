@@ -1,0 +1,54 @@
+name: Build
+
+on:
+  push:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check whether pushed branch has only draft pull requests
+        id: draft
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          draft=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/pulls" -f state=open -f "head=${GITHUB_REPOSITORY_OWNER}:${GITHUB_REF_NAME}" --jq '[.[] | .draft] | if length > 0 and all then "true" else "false" end')
+          echo "skip=$draft" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.draft.outputs.skip != 'true'
+      - uses: actions/setup-python@v5
+        if: steps.draft.outputs.skip != 'true'
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: custom_components/athena_companion/manifest.json
+      - name: Install integration requirements
+        if: steps.draft.outputs.skip != 'true'
+        run: |
+          python -c "import json, subprocess, sys; requirements = json.load(open('custom_components/athena_companion/manifest.json', encoding='utf-8'))['requirements']; subprocess.run([sys.executable, '-m', 'pip', 'install', *requirements], check=True)"
+      - name: Compile integration
+        if: steps.draft.outputs.skip != 'true'
+        run: python -m compileall -q custom_components/athena_companion
+      - name: Validate integration JSON
+        if: steps.draft.outputs.skip != 'true'
+        run: |
+          python -c "import json, pathlib; [json.loads(path.read_text(encoding='utf-8')) for path in pathlib.Path('custom_components/athena_companion').rglob('*.json')]"
